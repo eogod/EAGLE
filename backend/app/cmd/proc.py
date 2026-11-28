@@ -9,7 +9,8 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 
 from app.cmd.c2_tool import MythicClient
 from app.core.config import PHASE_COMMANDS, UNSAFE_CMD
@@ -166,7 +167,9 @@ async def check_and_process_agent_cmd(
     output updates by events service, analysis by explicit endpoint"""
     tool_n = cb.tool_name  # already the plain mythic tool, prefix lives in db
     if cmd in UNSAFE_CMD:
-        raise HTTPException(400, "bro, this is unsafe command for sure")
+        raise HTTPException(
+            status_code=400, detail="bro, this is unsafe command for sure"
+        )
     try:
         # submit task to C2, ticket tracks live status
         ticket = await mythic_client.issue_task_async(
@@ -282,7 +285,9 @@ async def check_and_process_local_cmd(
     submit on zero agent, formatting to AttackStep with ticket,
     output updates by events service, analysis by explicit endpoint"""
     if cmd in UNSAFE_CMD:
-        raise HTTPException(400, "bro, this is unsafe command for sure")
+        raise HTTPException(
+            status_code=400, detail="bro, this is unsafe command for sure"
+        )
     try:
         # submit command to C2, ticket tracks live status
         ticket = await mythic_client.issue_task_async("shell", cmd, display_id)
@@ -335,9 +340,9 @@ async def check_and_process_bash_cmd(
     try:
         result = await run_bash(cmd, chain_id=ctx.chain_id)
     except BashDisabled as e:
-        raise HTTPException(403, str(e)) from e
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except BashError as e:
-        raise HTTPException(400, str(e)) from e
+        raise HTTPException(status_code=400, detail=str(e)) from e
     status = "success" if result.exit_code == 0 else "fail"
     step = AttackStep(
         chain_id=ctx.chain_id,
