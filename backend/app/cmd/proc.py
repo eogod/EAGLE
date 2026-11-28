@@ -3,9 +3,8 @@ module for processing commands in the context of a chain,
 based on doc https://www.unifiedkillchain.com/assets/The-Unified-Kill-Chain.pdf
 """
 
-import hashlib
 import logging
-import time
+import secrets
 import uuid
 from dataclasses import dataclass
 
@@ -242,9 +241,8 @@ async def check_and_create_mpayload(
             400, detail="OS type not supported, try closest one like Linux"
         )
     # TODO set port/os by C2, get information about agents profile
-    file_name = tool_n + hashlib.md5(
-        str(time.time()).encode("utf-8"), usedforsecurity=False
-    )
+    # hex keeps the payload filename portable across filesystems
+    file_name = tool_n + secrets.token_hex(16)
     cmd = "create_payload"
     result = await mythic_client.create_payload(
         payload_type=tool_n,
