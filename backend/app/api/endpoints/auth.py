@@ -6,10 +6,15 @@ that related to authentication, access tokens, registration
 import logging
 import secrets
 import time
-from typing import Any
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.security import OAuth2PasswordRequestForm
+from litestar import Request, Response, post
+from litestar import status_codes as status
+from litestar.datastructures import Cookie
+from litestar.di import NamedDependency
+from litestar.enums import MediaType, RequestEncodingType
+from litestar.exceptions import HTTPException
+from litestar.params import Body, JSONBody
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +28,11 @@ from app.core.security.password import (
     verify_password,
 )
 from app.models import AuthSession, RefreshToken, User
-from app.schemas.requests import RefreshTokenRequest, UserCreateRequest
+from app.schemas.requests import (
+    OAuth2PasswordRequestForm,
+    RefreshTokenRequest,
+    UserCreateRequest,
+)
 from app.schemas.responses import AccessTokenResponse, UserResponse
 from app.services.auth_sessions import (
     hash_refresh_token,
@@ -34,19 +43,12 @@ from app.services.auth_sessions import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
-
-# refresh cookie stays scoped to the refresh endpoint only
-COOKIE_SECURE = bool(get_settings().security.cookie_secure)
-
 
 def _drop_legacy_refresh_cookie(response: Response) -> None:
     """old builds scoped the cookie to the refresh path only"""
     response.delete_cookie(
         deps.REFRESH_COOKIE,
         path="/api/auth/refresh-token",
-        secure=COOKIE_SECURE,
-        samesite="strict",
     )
 
 
@@ -75,93 +77,63 @@ def _set_session_cookies(
     )
 
 
-def _clear_session_cookies(response: Response) -> None:
-    _drop_legacy_refresh_cookie(response)
-    response.delete_cookie(deps.ACCESS_COOKIE, secure=COOKIE_SECURE, samesite="strict")
-    response.delete_cookie(
-        deps.REFRESH_COOKIE,
-        path=deps.REFRESH_COOKIE_PATH,
-        secure=COOKIE_SECURE,
-        samesite="strict",
+_LOGOUT_COOKIES = [
+    Cookie(deps.ACCESS_COOKIE, max_age=0),
+    Cookie(deps.REFRESH_COOKIE, path=deps.REFRESH_COOKIE_PATH, max_age=0),
+    Cookie(deps.REFRESH_COOKIE, path="/api/auth/refresh-token", max_age=0),
+]
+
+
+def _token_response(
+    access_token: str,
+    refresh_token: str,
+    expires_at: int,
+    refresh_expires_at: int,
+) -> Response:
+    body = AccessTokenResponse(
+        access_token=access_token,
+        expires_at=expires_at,
+        refresh_token=refresh_token,
+        refresh_token_expires_at=refresh_expires_at,
     )
+    response = Response(
+        content=body.model_dump(mode="json"),
+        status_code=status.HTTP_200_OK,
+        media_type=MediaType.JSON,
+    )
+    _set_session_cookies(response, access_token, refresh_token)
+    return response
 
 
-ACCESS_TOKEN_RESPONSES: dict[int | str, dict[str, Any]] = {
-    400: {
-        "description": "Invalid email or password",
-        "content": {
-            "application/json": {"example": {"detail": api_messages.PASSWORD_INVALID}}
-        },
-    },
-}
-
-REFRESH_TOKEN_RESPONSES: dict[int | str, dict[str, Any]] = {
-    400: {
-        "description": "Refresh token expired or is already used",
-        "content": {
-            "application/json": {
-                "examples": {
-                    "refresh token expired": {
-                        "summary": api_messages.REFRESH_TOKEN_EXPIRED,
-                        "value": {"detail": api_messages.REFRESH_TOKEN_EXPIRED},
-                    },
-                    "refresh token already used": {
-                        "summary": api_messages.REFRESH_TOKEN_ALREADY_USED,
-                        "value": {"detail": api_messages.REFRESH_TOKEN_ALREADY_USED},
-                    },
-                }
-            }
-        },
-    },
-    401: {
-        "description": "Replayed rotated refresh token, all user sessions revoked",
-        "content": {
-            "application/json": {
-                "example": {
-                    "detail": api_messages.REFRESH_TOKEN_ALREADY_USED,
-                }
-            }
-        },
-    },
-    404: {
-        "description": "Refresh token does not exist",
-        "content": {
-            "application/json": {
-                "example": {"detail": api_messages.REFRESH_TOKEN_NOT_FOUND}
-            }
-        },
-    },
-}
-
-
-@router.post(
+@post(
     "/access-token",
-    response_model=AccessTokenResponse,
-    responses=ACCESS_TOKEN_RESPONSES,
+    name="login_access_token",
+    status_code=status.HTTP_200_OK,
     description="OAuth2 compatible token, get an access token "
     "for future requests using username and password",
 )
 async def login_access_token(
-    response: Response,
     request: Request,
-    session: AsyncSession = Depends(deps.get_session),
-    form_data: OAuth2PasswordRequestForm = Depends(),
-) -> AccessTokenResponse:
+    session: NamedDependency[AsyncSession],
+    data: Annotated[
+        OAuth2PasswordRequestForm, Body(media_type=RequestEncodingType.URL_ENCODED)
+    ],
+) -> Response:
     """get user by email -> compare hashed password
     return jwt token, cookies are set alongside the body for the browser"""
-    query = select(User).where(User.email == form_data.username).with_for_update()
+    query = select(User).where(User.email == data.username).with_for_update()
     user = await session.scalar(query)
 
     if user is None:
         # this is naive method to not return early
-        verify_password(form_data.password, DUMMY_PASSWORD)
+        verify_password(data.password, DUMMY_PASSWORD)
 
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=api_messages.PASSWORD_INVALID,
         )
 
-    if not verify_password(form_data.password, user.hashed_password):
+    if not verify_password(data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=api_messages.PASSWORD_INVALID,
@@ -195,29 +167,26 @@ async def login_access_token(
     await session.commit()
 
     jwt_token = create_jwt_token(user_id=user.user_id, session_id=auth_session.id)
-    _set_session_cookies(response, jwt_token.access_token, raw_refresh)
-
-    return AccessTokenResponse(
-        access_token=jwt_token.access_token,
-        expires_at=jwt_token.payload.exp,
-        refresh_token=raw_refresh,
-        refresh_token_expires_at=refresh_token_new.exp,
+    return _token_response(
+        jwt_token.access_token,
+        raw_refresh,
+        jwt_token.payload.exp,
+        refresh_token_new.exp,
     )
 
 
-@router.post(
+@post(
     "/refresh-token",
-    response_model=AccessTokenResponse,
-    responses=REFRESH_TOKEN_RESPONSES,
+    name="refresh_token",
+    status_code=status.HTTP_200_OK,
     description="OAuth2 compatible token, get an access token"
     "for future requests using refresh token",
 )
 async def refresh_token(
-    response: Response,
     request: Request,
-    data: RefreshTokenRequest | None = None,
-    session: AsyncSession = Depends(deps.get_session),
-) -> AccessTokenResponse:
+    session: NamedDependency[AsyncSession],
+    data: JSONBody[RefreshTokenRequest | None] = None,
+) -> Response:
     """cookie first, json body second;
     replay of a rotated token wipes the whole family of that user"""
     if not data or not data.refresh_token:
@@ -297,26 +266,25 @@ async def refresh_token(
     await session.commit()
 
     jwt_token = create_jwt_token(user_id=token.user_id, session_id=auth_session.id)
-    _set_session_cookies(response, jwt_token.access_token, raw_refresh)
-
-    return AccessTokenResponse(
-        access_token=jwt_token.access_token,
-        expires_at=jwt_token.payload.exp,
-        refresh_token=raw_refresh,
-        refresh_token_expires_at=refresh_token_new.exp,
+    return _token_response(
+        jwt_token.access_token,
+        raw_refresh,
+        jwt_token.payload.exp,
+        refresh_token_new.exp,
     )
 
 
-@router.post(
+@post(
     "/logout",
+    name="logout",
     status_code=status.HTTP_204_NO_CONTENT,
     description="Revoke the session and clear cookies, even after access expires",
+    response_cookies=_LOGOUT_COOKIES,
 )
 async def logout(
-    response: Response,
     request: Request,
-    data: RefreshTokenRequest | None = None,
-    session: AsyncSession = Depends(deps.get_session),
+    session: NamedDependency[AsyncSession],
+    data: JSONBody[RefreshTokenRequest | None] = None,
 ) -> None:
     """refresh cookie identifies the session; access is only a fallback"""
     raw_refresh = data.refresh_token if data and data.refresh_token else None
@@ -350,20 +318,20 @@ async def logout(
                 )
 
     await session.commit()
-    _clear_session_cookies(response)
 
 
-@router.post(
+@post(
     "/register",
-    response_model=UserResponse,
+    name="register_new_user",
     description="Create new user",
     status_code=status.HTTP_201_CREATED,
+    guards=[deps.auth_guard],
 )
 async def register_new_user(
-    new_user: UserCreateRequest,
-    session: AsyncSession = Depends(deps.get_session),
-    current_user: User = Depends(deps.get_current_user),
-) -> User:
+    data: JSONBody[UserCreateRequest],
+    user: NamedDependency[User],
+    session: NamedDependency[AsyncSession],
+) -> UserResponse:
     """open registration + bash tool on same box = anyone owns the machine"""
     # TODO: role system (admin/operator/auditor) + admin UI, for now only
     # the bootstrap admin from .env exists and registration stays closed
@@ -372,7 +340,7 @@ async def register_new_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is disabled, ask admin to create the account",
         )
-    query = select(User).where(User.email == new_user.email)
+    query = select(User).where(User.email == data.email)
     user = await session.scalar(query)
     if user is not None:
         raise HTTPException(
@@ -381,10 +349,10 @@ async def register_new_user(
         )
 
     user = User(
-        email=new_user.email,
-        hashed_password=get_password_hash(new_user.password),
-        role=new_user.role,
-        username=new_user.username,
+        email=data.email,
+        hashed_password=get_password_hash(data.password),
+        role=data.role,
+        username=data.username,
     )
     session.add(user)
 
@@ -398,4 +366,12 @@ async def register_new_user(
             detail=api_messages.EMAIL_ADDRESS_ALREADY_USED,
         ) from exc
 
-    return user
+    return UserResponse.model_validate(user)
+
+
+route_handlers = [
+    login_access_token,
+    refresh_token,
+    logout,
+    register_new_user,
+]
