@@ -13,7 +13,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import select
 

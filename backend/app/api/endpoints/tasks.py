@@ -10,19 +10,25 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
+from litestar import (
     WebSocket,
-    WebSocketDisconnect,
+    delete,
+    get,
+    patch,
+    post,
+    websocket,
 )
-from fastapi.responses import JSONResponse, StreamingResponse
+from litestar import (
+    status_codes as status,
+)
+from litestar.di import NamedDependency
+from litestar.exceptions import HTTPException, WebSocketDisconnect
+from litestar.params import FromPath, FromQuery, JSONBody
+from litestar.response import Stream
 from sqlalchemy import select
 
 from app.agent.edit_plan import StepSnapshot, step_fingerprint
-from app.api import deps
-from app.api.deps import AuthContext, ChainController, get_chain_controller
+from app.api.deps import AuthContext, ChainController
 from app.cmd.mythic_events import MythicEventsService
 from app.core.config import get_settings
 from app.models import Agent, User
@@ -56,16 +62,6 @@ from app.services.c2_service import CommandsC2ExecService
 from app.services.chain_exec_service import ChainExecutionService
 from app.services.chain_service import ChainService
 from app.services.payload_service import AgentPayloadService
-from app.services.s_deps import (
-    get_agent_payload_service,
-    get_bash_service,
-    get_chain_execution_service,
-    get_chain_service,
-    get_command_service,
-    get_events_service,
-)
-
-router = APIRouter()
 
 
 @dataclass(frozen=True)
@@ -78,75 +74,73 @@ class StepRunDeps:
 
 
 def get_step_run_deps(
-    chain: ChainService = Depends(get_chain_service),
-    command: CommandsC2ExecService = Depends(get_command_service),
-    bash: BashCommandService = Depends(get_bash_service),
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
+    bash_service: NamedDependency[BashCommandService],
 ) -> StepRunDeps:
-    return StepRunDeps(chain=chain, command=command, bash=bash)
+    return StepRunDeps(chain=chain_service, command=command_service, bash=bash_service)
 
 
-@router.get(
+@get(
     "/chains",
     description="List all chains for current user",
-    response_model=list[ChainOverviewResponse],
 )
 async def list_chains(
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> list[ChainOverviewResponse]:
-    chains = await chain_service.list_chains(current_user)
-    return chains
+    chains = await chain_service.list_chains(user)
+    return [ChainOverviewResponse(**chain) for chain in chains]
 
 
-@router.delete(
-    "/chains/{chain_id}",
+@delete(
+    "/chains/{chain_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Delete chain",
 )
 async def delete_chain(
-    chain_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-):
-    await chain_service.delete_chain(chain_id, current_user)
+    chain_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+) -> dict[str, Any]:
+    await chain_service.delete_chain(chain_id, user)
     return {"status": "deleted", "chain_id": chain_id}
 
 
-@router.post(
-    "/new-chain", description="Create new chain", response_model=NewChainResponse
-)
+@post("/new-chain", status_code=status.HTTP_200_OK, description="Create new chain")
 async def create_new_chain(
-    data: NewChainRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    data: JSONBody[NewChainRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> NewChainResponse:
     chain_id, chain_name, phase = await chain_service.create_chain(
-        data.chain_name, current_user
+        data.chain_name, user
     )
     return NewChainResponse(
         chain_id=chain_id, chain_name=chain_name, current_phase_name=phase
     )
 
 
-@router.post(
+@post(
     "/run-command",
+    status_code=status.HTTP_200_OK,
     description="Run shell command on zero agent",
-    response_model=LocalCommandResponse,
 )
 async def run_local_command(
-    data: LocalCommandRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    data: JSONBody[LocalCommandRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> LocalCommandResponse:
     chain_name, chain_id, phase_name = await chain_service.get_chain_n_phase(
-        data.chain_name, current_user
+        data.chain_name, user
     )
     result = await command_service.run_local_command(
         data.command,
         data.callback_display_id,
         chain_id,
         phase_name,
-        current_user,
+        user,
         data.is_analyze_llm,
         step_id=data.step_id,
     )
@@ -156,40 +150,40 @@ async def run_local_command(
     )
 
 
-@router.post(
+@post(
     "/run-bash",
+    status_code=status.HTTP_200_OK,
     description="Run bash command directly on EAGLE host (no C2), "
     "ticket now, output & status live in redis events of bash_task",
-    response_model=BashCommandResponse,
 )
 async def run_bash_command(
-    data: BashCommandRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    bash_service: BashCommandService = Depends(get_bash_service),
+    data: JSONBody[BashCommandRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    bash_service: NamedDependency[BashCommandService],
 ) -> BashCommandResponse:
     chain_name, _chain_id, _phase = await chain_service.get_chain_n_phase(
-        data.chain_name, current_user
+        data.chain_name, user
     )
     result = await bash_service.start(
-        data.command, chain_name, current_user, data.timeout, step_id=data.step_id
+        data.command, chain_name, user, data.timeout, step_id=data.step_id
     )
     return BashCommandResponse(step_type="bash", **result)
 
 
-@router.post(
+@post(
     "/run-agent-command",
+    status_code=status.HTTP_200_OK,
     description="Run agent command on remote agent like libinject",
-    response_model=LocalCommandResponse,
 )
 async def run_agent_command(
-    data: AgentCommandRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    data: JSONBody[AgentCommandRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> LocalCommandResponse:
     chain_name, chain_id, phase_name = await chain_service.get_chain_n_phase(
-        data.chain_name, current_user
+        data.chain_name, user
     )
     result = await command_service.run_agent_command(
         data.command_params or "",
@@ -197,7 +191,7 @@ async def run_agent_command(
         data.tool or "shell",
         chain_id,
         phase_name,
-        current_user,
+        user,
         data.is_analyze_llm,
         step_id=data.step_id,
     )
@@ -207,19 +201,19 @@ async def run_agent_command(
     )
 
 
-@router.post(
+@post(
     "/new-agent",
+    status_code=status.HTTP_200_OK,
     description="Create new mythic agent payload, return download url",
-    response_model=NewPayloadResponse,
 )
 async def new_agent(
-    data: NewAgentRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    payload_service: AgentPayloadService = Depends(get_agent_payload_service),
+    data: JSONBody[NewAgentRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    payload_service: NamedDependency[AgentPayloadService],
 ) -> NewPayloadResponse:
     chain_name, chain_id, phase_name = await chain_service.get_chain_n_phase(
-        data.chain_name, current_user
+        data.chain_name, user
     )
     result = await payload_service.create_payload(
         chain_id, phase_name, data.payload_type, data.os_type
@@ -227,70 +221,68 @@ async def new_agent(
     return NewPayloadResponse(**result)
 
 
-@router.post(
+@post(
     "/update-agents",
+    status_code=status.HTTP_200_OK,
     description="Add agent to chain with save as AttackStep, Agent",
-    response_model=NewAgentResponse,
 )
 async def update_agent(
-    rhost: str,
-    chain_name: str,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    payload_service: AgentPayloadService = Depends(get_agent_payload_service),
+    rhost: FromQuery[str],
+    chain_name: FromQuery[str],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    payload_service: NamedDependency[AgentPayloadService],
 ) -> NewAgentResponse:
-    _, chain_id, phase_name = await chain_service.get_chain_n_phase(
-        chain_name, current_user
-    )
+    _, chain_id, phase_name = await chain_service.get_chain_n_phase(chain_name, user)
     result = await payload_service.register_agent(rhost, chain_id, phase_name)
     return NewAgentResponse(**result)
 
 
-@router.get(
-    "/status/{display_id}", description="Get status of agent by callback_display_id"
+@get(
+    "/status/{display_id:int}", description="Get status of agent by callback_display_id"
 )
 async def read_agent_status(
-    display_id: int,
-    current_user: User = Depends(deps.get_current_user),  # noqa: ARG001
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    display_id: FromPath[int],
+    user: NamedDependency[User],  # noqa: ARG001
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> str:
-    """current_user is only the auth gate"""
+    """user is only the auth gate"""
     return await command_service.get_agent_status(display_id)
 
 
-@router.get(
-    "/step/{step_id}",
+@get(
+    "/step/{step_id:int}",
     description="Snapshot of step & mythic task statuses from db",
 )
 async def read_step_snapshot(
-    step_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    step_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> dict[str, Any]:
-    await chain_service.owned_step(step_id, current_user)
+    await chain_service.owned_step(step_id, user)
     return await command_service.get_step_with_tasks(step_id)
 
 
-@router.get(
-    "/step/{step_id}/events",
+@get(
+    "/step/{step_id:int}/events",
     description="Live events of step & mythic tasks via redis stream,"
     " ndjson, ends after output & analysis got calm",
 )
 async def step_events(  # noqa: PLR0913, PLR0917
-    step_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    ctx: AuthContext = Depends(deps.get_auth_context),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
-    events_service: MythicEventsService = Depends(get_events_service),
-) -> StreamingResponse:
-    await chain_service.owned_step(step_id, current_user)
+    step_id: FromPath[int],
+    user: NamedDependency[User],
+    ctx: NamedDependency[AuthContext],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
+    events_service: NamedDependency[MythicEventsService],
+) -> Stream:
+    await chain_service.owned_step(step_id, user)
     snapshot = await command_service.get_step_with_tasks(step_id)
     # stream protocol (terminal/grace/idle) lives in the events service
     inner = events_service.stream_step_events(step_id, snapshot)
     terminal = json.dumps({"event": "auth.revoked", "step_id": step_id})
-    return StreamingResponse(
+    return Stream(
         guarded_stream(
             inner,
             StreamGuard(
@@ -301,36 +293,38 @@ async def step_events(  # noqa: PLR0913, PLR0917
             ),
         ),
         media_type="application/json",
+        status_code=status.HTTP_200_OK,
     )
 
 
-@router.post(
-    "/step/{step_id}/analyze",
+@post(
+    "/step/{step_id:int}/analyze",
+    status_code=status.HTTP_200_OK,
     description="Explicit llm analysis of the step output,"
     " result saved to db & mirrored to the events stream",
 )
 async def analyze_step(
-    step_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
-    events_service: MythicEventsService = Depends(get_events_service),
+    step_id: FromPath[int],
+    user: NamedDependency[User],
+    command_service: NamedDependency[CommandsC2ExecService],
+    events_service: NamedDependency[MythicEventsService],
 ) -> dict[str, Any]:
-    result = await command_service.analyze_step(step_id, current_user)
+    result = await command_service.analyze_step(step_id, user)
     if events_service.available:
         await events_service.emit_analysis(step_id, result["llm_analysis"])
     return result
 
 
-@router.get(
-    "/chain-phase/{chain_id}",
+@get(
+    "/chain-phase/{chain_id:int}",
     description="Get chain info and UCKC phase, last attack step",
 )
 async def read_chain_info(
-    chain_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> GetChainPhaseResponse:
-    info = await chain_service.read_chain_info(chain_id, current_user)
+    info = await chain_service.read_chain_info(chain_id, user)
     last_step = info.pop("last_attack_step")
     return GetChainPhaseResponse(
         **info,
@@ -338,17 +332,16 @@ async def read_chain_info(
     )
 
 
-@router.get(
-    "/chain/{chain_id}",
+@get(
+    "/chain/{chain_id:int}",
     description="Get full chain with all steps",
-    response_model=ChainWithStepsResponse,
 )
 async def read_chain_with_steps(
-    chain_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> ChainWithStepsResponse:
-    info = await chain_service.get_chain_with_steps(chain_id, current_user)
+    info = await chain_service.get_chain_with_steps(chain_id, user)
     steps = info.pop("steps", [])
 
     return ChainWithStepsResponse(
@@ -359,32 +352,33 @@ async def read_chain_with_steps(
     )
 
 
-@router.delete(
-    "/step/{step_id}",
+@delete(
+    "/step/{step_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Delete a specific step from the chain",
 )
 async def delete_step(
-    step_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-):
-    await chain_service.delete_step(step_id, current_user)
+    step_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+) -> dict[str, Any]:
+    await chain_service.delete_step(step_id, user)
     return {"status": "deleted", "step_id": step_id}
 
 
-@router.patch(
-    "/step/{step_id}",
+@patch(
+    "/step/{step_id:int}",
     description="Edit a specific step fields, "
     "then move step to the end of current phase",
 )
 async def edit_step(
-    step_id: int,
-    patch: StepUpdate,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-):
+    step_id: FromPath[int],
+    data: JSONBody[StepUpdate],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+) -> dict[str, Any]:
     step = await chain_service.edit_step(
-        step_id, current_user, patch.model_dump(exclude_unset=True)
+        step_id, user, data.model_dump(exclude_unset=True)
     )
     return {
         "id": step.id,
@@ -401,20 +395,18 @@ async def edit_step(
     }
 
 
-@router.patch(
-    "/chain/{chain_id}/delay",
+@patch(
+    "/chain/{chain_id:int}/delay",
     description="Enable or disable dwell for every step of one phase",
 )
 async def set_phase_timing(
-    chain_id: int,
-    phase: str,
-    enabled: bool,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    phase: FromQuery[str],
+    enabled: FromQuery[bool],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> dict[str, Any]:
-    updated = await chain_service.set_phase_timing(
-        chain_id, phase, enabled, current_user
-    )
+    updated = await chain_service.set_phase_timing(chain_id, phase, enabled, user)
     return {
         "chain_id": chain_id,
         "phase": phase,
@@ -423,107 +415,108 @@ async def set_phase_timing(
     }
 
 
-@router.post(
-    "/next-phase/{chain_id}",
+@post(
+    "/next-phase/{chain_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Switch to the next chain phase",
-    response_model=NewPhaseResponse,
 )
 async def next_phase(
-    chain_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> NewPhaseResponse:
-    c_id, phase = await chain_service.next_phase(chain_id, current_user)
+    c_id, phase = await chain_service.next_phase(chain_id, user)
     return NewPhaseResponse(chain_id=c_id, current_phase_name=phase)
 
 
-@router.post(
-    "/set-phase/{chain_id}",
+@post(
+    "/set-phase/{chain_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Switch to the specific chain phase",
-    response_model=NewPhaseResponse,
 )
 async def set_phase(
-    chain_id: int,
-    phase_name: str,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    phase_name: FromQuery[str],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> NewPhaseResponse:
-    c_id, phase = await chain_service.set_phase(chain_id, phase_name, current_user)
+    c_id, phase = await chain_service.set_phase(chain_id, phase_name, user)
     return NewPhaseResponse(chain_id=c_id, current_phase_name=phase)
 
 
-@router.post(
-    "/reject-s/{chain_name}",
+@post(
+    "/reject-s/{chain_name:str}",
+    status_code=status.HTTP_200_OK,
     description="Reject the last suggested step in the current chain",
-    response_model=AttackStepResponse,
 )
 async def reject_last_step_or_cmd(
-    chain_name: str,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_name: FromPath[str],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> AttackStepResponse:
-    step = await chain_service.reject_last_step(chain_name, current_user)
+    step = await chain_service.reject_last_step(chain_name, user)
     return AttackStepResponse.from_orm(step)
 
 
-@router.post(
-    "/chain/{chain_id}/draft-steps",
-    response_model=AttackStepResponse,
+@post(
+    "/chain/{chain_id:int}/draft-steps",
+    status_code=status.HTTP_200_OK,
     description="Create an operator draft step; it is not executable until promoted",
 )
 async def create_draft_step(
-    chain_id: int,
-    data: DraftStepCreate,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    data: JSONBody[DraftStepCreate],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> AttackStepResponse:
-    step = await chain_service.create_draft_step(chain_id, current_user, data)
+    step = await chain_service.create_draft_step(chain_id, user, data)
     return AttackStepResponse.from_orm(step)
 
 
-@router.patch(
-    "/chain/{chain_id}/draft-steps/{step_id}",
-    response_model=AttackStepResponse,
+@patch(
+    "/chain/{chain_id:int}/draft-steps/{step_id:int}",
     description="Edit a draft step only; real steps are a different route",
 )
 async def edit_draft_step(
-    chain_id: int,
-    step_id: int,
-    patch: StepUpdate,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    step_id: FromPath[int],
+    data: JSONBody[StepUpdate],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> AttackStepResponse:
     step = await chain_service.edit_draft_step(
-        chain_id, step_id, current_user, patch.model_dump(exclude_unset=True)
+        chain_id, step_id, user, data.model_dump(exclude_unset=True)
     )
     return AttackStepResponse.from_orm(step)
 
 
-@router.delete(
-    "/chain/{chain_id}/draft-steps/{step_id}",
+@delete(
+    "/chain/{chain_id:int}/draft-steps/{step_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Delete a draft step only; real steps are a different route",
 )
 async def delete_draft_step(
-    chain_id: int,
-    step_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
+    chain_id: FromPath[int],
+    step_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
 ) -> dict[str, Any]:
-    await chain_service.delete_draft_step(chain_id, step_id, current_user)
+    await chain_service.delete_draft_step(chain_id, step_id, user)
     return {"status": "deleted", "step_id": step_id}
 
 
-@router.post(
-    "/steps/{step_id}/run",
+@post(
+    "/steps/{step_id:int}/run",
+    status_code=status.HTTP_200_OK,
     description="Run one stored step; the command always comes from the database",
 )
 async def run_stored_step(
-    step_id: int,
-    data: RunStepRequest,
-    current_user: User = Depends(deps.get_current_user),
-    services: StepRunDeps = Depends(get_step_run_deps),
+    step_id: FromPath[int],
+    data: JSONBody[RunStepRequest],
+    user: NamedDependency[User],
+    services: NamedDependency[StepRunDeps],
 ) -> dict[str, Any]:
-    step = await services.chain.owned_step(step_id, current_user)
+    step = await services.chain.owned_step(step_id, user)
     if step.status not in ("planned", "pending"):
         raise HTTPException(status_code=409, detail="Step is already executed")
     if not step.command.strip():
@@ -545,7 +538,7 @@ async def run_stored_step(
         )
         if current != data.expected_step_fingerprint:
             raise HTTPException(status_code=409, detail="Step changed; review again")
-    chain = await services.chain.owned_chain(step.chain_id, current_user)
+    chain = await services.chain.owned_chain(step.chain_id, user)
     if step.is_draft:
         step.is_draft = False
         await services.chain.session.commit()
@@ -554,7 +547,7 @@ async def run_stored_step(
         result = await services.bash.start(
             step.command,
             chain.chain_name,
-            current_user,
+            user,
             timeout=get_settings().local_bash.timeout,
             step_id=step.id,
         )
@@ -571,7 +564,7 @@ async def run_stored_step(
             step.tool_name,
             chain.id,
             step.phase,
-            current_user,
+            user,
             step_id=step.id,
         )
     else:
@@ -580,29 +573,28 @@ async def run_stored_step(
             display_id,
             chain.id,
             step.phase,
-            current_user,
+            user,
             step_id=step.id,
         )
     return result
 
 
-@router.post(
-    "/run-chain/{chain_id}",
+@post(
+    "/run-chain/{chain_id:int}",
+    status_code=status.HTTP_200_OK,
     description="Run attack chain from db by id",
 )
 async def run_chain(  # noqa: PLR0913, PLR0917
-    chain_id: int,
-    zero_display_id: int,
-    timing: bool = False,
-    current_user: User = Depends(deps.get_current_user),
-    ctx: AuthContext = Depends(deps.get_auth_context),
-    chain_service: ChainService = Depends(get_chain_service),
-    chain_execution_service: ChainExecutionService = Depends(
-        get_chain_execution_service
-    ),
-    chain_controller: ChainController = Depends(get_chain_controller),
-) -> StreamingResponse:
-    await chain_service.owned_chain(chain_id, current_user)
+    chain_id: FromPath[int],
+    zero_display_id: FromQuery[int],
+    user: NamedDependency[User],
+    ctx: NamedDependency[AuthContext],
+    chain_service: NamedDependency[ChainService],
+    chain_execution_service: NamedDependency[ChainExecutionService],
+    chain_controller: NamedDependency[ChainController],
+    timing: FromQuery[bool] = False,
+) -> Stream:
+    await chain_service.owned_chain(chain_id, user)
     await chain_service.promote_drafts(chain_id)
     steps = await chain_service.steps_for_execution(chain_id)
     sorted_steps = chain_execution_service.get_sorted_steps(steps)
@@ -612,7 +604,7 @@ async def run_chain(  # noqa: PLR0913, PLR0917
         sorted_steps, zero_display_id, cancel_event, timing
     )
     terminal = json.dumps({"event": "auth.revoked", "chain_id": chain_id})
-    return StreamingResponse(
+    return Stream(
         guarded_stream(
             inner,
             StreamGuard(
@@ -624,38 +616,37 @@ async def run_chain(  # noqa: PLR0913, PLR0917
             ),
         ),
         media_type="application/json",
+        status_code=status.HTTP_200_OK,
     )
 
 
-@router.websocket("/ws/cancel-chain/{chain_id}")
+@websocket("/ws/cancel-chain/{chain_id:int}")
 async def cancel_chain_ws(
-    websocket: WebSocket,
-    chain_id: int,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    chain_controller: ChainController = Depends(get_chain_controller),
+    socket: WebSocket,
+    chain_id: FromPath[int],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    chain_controller: NamedDependency[ChainController],
 ) -> None:
     """cookies ride the ws upgrade; the name is a confirmation, not a secret"""
-    await websocket.accept()
+    await socket.accept()
     interval = get_settings().security.stream_auth_recheck_secs
     try:
         while True:
             try:
                 chain_name = await asyncio.wait_for(
-                    websocket.receive_text(), timeout=interval
+                    socket.receive_text(), timeout=interval
                 )
             except TimeoutError:
                 if not await session_active(
-                    websocket.state.auth_session_id,
-                    websocket.state.auth_user_id,
+                    socket.state.auth_session_id,
+                    socket.state.auth_user_id,
                 ):
                     chain_controller.cancel_chain(chain_id)
-                    await websocket.close(code=4401)
+                    await socket.close(code=4401)
                     return
                 continue
-            verified = await chain_service.verify_chain_name(
-                chain_id, chain_name, current_user
-            )
+            verified = await chain_service.verify_chain_name(chain_id, chain_name, user)
             if verified:
                 chain_controller.cancel_chain(chain_id)
             return
@@ -663,30 +654,28 @@ async def cancel_chain_ws(
         pass
 
 
-@router.post("/cancel-chain/{chain_id}")
+@post("/cancel-chain/{chain_id:int}", status_code=status.HTTP_200_OK)
 async def cancel_chain_a_http(
-    chain_id: int,
-    chain_name: str,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    chain_controller: ChainController = Depends(get_chain_controller),
-) -> JSONResponse:
-    verified = await chain_service.verify_chain_name(chain_id, chain_name, current_user)
+    chain_id: FromPath[int],
+    chain_name: FromQuery[str],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    chain_controller: NamedDependency[ChainController],
+) -> dict[str, str]:
+    verified = await chain_service.verify_chain_name(chain_id, chain_name, user)
     if verified:
         chain_controller.cancel_chain(chain_id)
-    return JSONResponse(content={"status": "canceled", "chain_name": chain_name})
+    return {"status": "canceled", "chain_name": chain_name}
 
 
-@router.post("/approve-action")
+@post("/approve-action", status_code=status.HTTP_200_OK)
 async def approve_action_from_llm(
-    action_request: ActionApprovalRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    data: JSONBody[ActionApprovalRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> dict[str, Any]:
-    step = await chain_service.owned_step(
-        action_request.step_id, current_user, drafts=False
-    )
+    step = await chain_service.owned_step(data.step_id, user, drafts=False)
     agent = await chain_service.session.scalar(
         select(Agent).where(Agent.step_id == step.id)
     )
@@ -714,16 +703,14 @@ async def approve_action_from_llm(
         ) from e
 
 
-@router.post("/api/llm/action/execute")
+@post("/api/llm/action/execute", status_code=status.HTTP_200_OK)
 async def execute_approved_action(
-    action_request: ActionExecutionRequest,
-    current_user: User = Depends(deps.get_current_user),
-    chain_service: ChainService = Depends(get_chain_service),
-    command_service: CommandsC2ExecService = Depends(get_command_service),
+    data: JSONBody[ActionExecutionRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+    command_service: NamedDependency[CommandsC2ExecService],
 ) -> dict[str, Any]:
-    step = await chain_service.owned_step(
-        action_request.step_id, current_user, drafts=False
-    )
+    step = await chain_service.owned_step(data.step_id, user, drafts=False)
     agent = await chain_service.session.scalar(
         select(Agent).where(Agent.step_id == step.id)
     )
@@ -744,3 +731,36 @@ async def execute_approved_action(
         raise HTTPException(
             status_code=500, detail=f"Failed to execute approved action: {str(e)}"
         ) from e
+
+
+route_handlers = [
+    list_chains,
+    delete_chain,
+    create_new_chain,
+    run_local_command,
+    run_bash_command,
+    run_agent_command,
+    new_agent,
+    update_agent,
+    read_agent_status,
+    read_step_snapshot,
+    step_events,
+    analyze_step,
+    read_chain_info,
+    read_chain_with_steps,
+    delete_step,
+    edit_step,
+    set_phase_timing,
+    next_phase,
+    set_phase,
+    reject_last_step_or_cmd,
+    create_draft_step,
+    edit_draft_step,
+    delete_draft_step,
+    run_stored_step,
+    run_chain,
+    cancel_chain_ws,
+    cancel_chain_a_http,
+    approve_action_from_llm,
+    execute_approved_action,
+]
