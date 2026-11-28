@@ -5,16 +5,16 @@ like all authenticated endpoints need user session & id
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import OAuth2PasswordBearer
+from litestar import Request, WebSocket
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.exceptions import HTTPException
+from litestar.types import Scope
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import api_messages
-from app.core import database_session
 from app.core.security.jwt import verify_jwt_token
 from app.models import User
 from app.services.agent_chat_service import AgentChatService
@@ -22,8 +22,6 @@ from app.services.agent_document_service import AgentDocumentService
 from app.services.agent_draft_service import AgentDraftService
 from app.services.auth_sessions import active_user_session
 from app.services.chain_proposal_service import ChainProposalService
-
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/access-token", auto_error=False)
 
 # cookies hold the same JWT as the header
 ACCESS_COOKIE = "eagle_at"
@@ -75,19 +73,29 @@ class AgentRunController:
         self.active_runs.pop(run_id, None)
 
 
-async def get_session() -> AsyncGenerator[AsyncSession]:
-    """get new database session by generator"""
-    async with database_session.get_async_session() as session:
-        yield session
+def get_session(scope: Scope) -> AsyncSession:
+    """the middleware opened one database session for this request"""
+    session = scope.get("state", {}).get("db_session")
+    if session is None:
+        raise ValueError("database session middleware did not run")
+    return session
 
 
-async def get_current_user(
-    token: Annotated[str | None, Depends(oauth2_scheme)],
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-) -> User:
-    """cookie first, header second, header stays for Swagger/scripts"""
-    token = token or request.cookies.get(ACCESS_COOKIE)
+def _access_token(connection: Request | WebSocket) -> str | None:
+    """Bearer header first, HttpOnly cookie second"""
+    header = connection.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return connection.cookies.get(ACCESS_COOKIE)
+
+
+async def auth_guard(connection: Request | WebSocket, _: object) -> None:
+    """authenticate every protected route before body and path validation.
+
+    The user is kept on connection state so handlers stay plain functions and
+    the same guard protects both HTTP and websocket routes.
+    """
+    token = _access_token(connection)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -97,6 +105,7 @@ async def get_current_user(
 
     # the session row is part of the lookup, so a revoked or expired login stops
     # working on the next request
+    session = get_session(connection.scope)
     found = await active_user_session(session, token_payload.sid, token_payload.sub)
     if found is None:
         raise HTTPException(
@@ -105,8 +114,19 @@ async def get_current_user(
         )
 
     user, auth_session = found
-    request.state.auth_session_id = auth_session.id
-    request.state.auth_user_id = user.user_id
+    connection.state.auth_session_id = auth_session.id
+    connection.state.auth_user_id = user.user_id
+    connection.state.current_user = user
+
+
+def get_current_user(scope: Scope) -> User:
+    """the guard already resolved the user for this connection"""
+    user = scope.get("state", {}).get("current_user")
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=api_messages.JWT_ERROR_USER_REMOVED,
+        )
     return user
 
 
@@ -116,71 +136,72 @@ class AuthContext:
     user_id: str
 
 
-def get_auth_context(request: Request) -> AuthContext:
+def get_auth_context(scope: Scope) -> AuthContext:
+    state = scope.get("state", {})
     return AuthContext(
-        session_id=request.state.auth_session_id,
-        user_id=request.state.auth_user_id,
+        session_id=state["auth_session_id"],
+        user_id=state["auth_user_id"],
     )
 
 
-def get_mythic_client(request: Request):
+def get_mythic_client(scope: Scope):
     """inject MythicClient from app.state"""
     from app.cmd.c2_tool import MythicClient  # noqa: PLC0415
 
-    client = request.app.state.mythic_client
+    client = scope["app"].state.mythic_client
     if not isinstance(client, MythicClient):
         raise ValueError("cannot get Mythic client")
     return client
 
 
-def get_events_service(request: Request):
+def get_events_service(scope: Scope):
     """inject MythicEventsService from app.state"""
     from app.cmd.mythic_events import MythicEventsService  # noqa: PLC0415
 
-    service = request.app.state.events_service
+    service = scope["app"].state.events_service
     if not isinstance(service, MythicEventsService):
         raise ValueError("cannot get MythicEvents service")
     return service
 
 
-def get_chain_controller(request: Request) -> ChainController:
+def get_chain_controller(scope: Scope) -> ChainController:
     """inject ChainController from app.state"""
-    controller = request.app.state.chain_controller
+    controller = scope["app"].state.chain_controller
     if not isinstance(controller, ChainController):
         raise ValueError("cannot get ChainController")
     return controller
 
 
-def get_agent_run_controller(request: Request) -> AgentRunController:
+def get_agent_run_controller(scope: Scope) -> AgentRunController:
     """inject AgentRunController from app.state"""
-    controller = request.app.state.agent_run_controller
+    controller = scope["app"].state.agent_run_controller
     if not isinstance(controller, AgentRunController):
         raise ValueError("cannot get AgentRunController")
     return controller
 
 
 async def get_agent_chat_service(
-    session: AsyncSession = Depends(get_session),
+    session: NamedDependency[AsyncSession],
 ) -> AgentChatService:
-    """inject AgentChatService bound to a fresh request session"""
+    """inject AgentChatService bound to the request session"""
     return AgentChatService(session)
 
 
 async def get_agent_document_service(
-    session: AsyncSession = Depends(get_session),
+    session: NamedDependency[AsyncSession],
 ) -> AgentDocumentService:
-    """inject AgentDocumentService bound to a fresh request session"""
+    """inject AgentDocumentService bound to the request session"""
     return AgentDocumentService(session)
 
 
 async def get_agent_draft_service(
-    session: AsyncSession = Depends(get_session),
+    session: NamedDependency[AsyncSession],
 ) -> AgentDraftService:
-    """inject AgentDraftService bound to a fresh request session"""
+    """inject AgentDraftService bound to the request session"""
     return AgentDraftService(session)
 
 
 async def get_chain_proposal_service(
-    session: AsyncSession = Depends(get_session),
+    session: NamedDependency[AsyncSession],
 ) -> ChainProposalService:
     return ChainProposalService(session)

@@ -12,7 +12,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from ollama import AsyncClient as OllamaAsyncClient
 from pydantic import SecretStr
 
@@ -93,7 +93,7 @@ class LLMService:
     async def _local_llm(prompt: str) -> str:
         """Query local Ollama with a single prompt."""
         if client_ollama is None:
-            raise HTTPException(500, "ollama not configured")
+            raise HTTPException(status_code=500, detail="ollama not configured")
         res = await client_ollama.generate(
             model=os.getenv("LLMSERVICE__DEFAULT_MODEL", "mistral"),
             prompt=prompt,
@@ -101,7 +101,7 @@ class LLMService:
         )
 
         if res.response is None:
-            raise HTTPException(500, "cannot get ollama response")
+            raise HTTPException(status_code=500, detail="cannot get ollama response")
 
         # remove think text for deepseek-r1, qwen, qwq models
         parts_th = res.response.rsplit("</think>", 1)
@@ -111,7 +111,7 @@ class LLMService:
     async def _local_llm_chat(messages: list[dict[str, Any]]) -> str:
         """Query local Ollama with multi-turn message history."""
         if client_ollama is None:
-            raise HTTPException(500, "ollama not configured")
+            raise HTTPException(status_code=500, detail="ollama not configured")
         res = await client_ollama.chat(
             model=os.getenv("LLMSERVICE__DEFAULT_MODEL", "mistral"),
             messages=messages,

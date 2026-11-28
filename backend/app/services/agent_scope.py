@@ -6,7 +6,8 @@ row, so every service raises the same 404 here instead of re-implementing joins.
 
 from __future__ import annotations
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

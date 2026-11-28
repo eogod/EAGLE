@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,7 +55,7 @@ class BashCommandService:
         try:
             check_reject(command)
         except BashRejected as e:
-            raise HTTPException(400, str(e)) from e
+            raise HTTPException(status_code=400, detail=str(e)) from e
         _, chain_id, phase_name = await ChainService(self.session).get_chain_n_phase(
             chain_name, current_user
         )
@@ -103,7 +103,7 @@ class BashCommandService:
         except Exception as e:
             logger.warning("bash step save failed: %s", e)
             await self.session.rollback()
-            raise HTTPException(400, "bash step save failed") from e
+            raise HTTPException(status_code=400, detail="bash step save failed") from e
         # background worker, ref kept by the events service like its own loops
         self.events.spawn_bash_worker(
             self._execute(bash_task.id, step.id, chain_id, command, timeout)

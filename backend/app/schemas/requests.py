@@ -16,6 +16,17 @@ class RefreshTokenRequest(BaseRequest):
     refresh_token: str
 
 
+class OAuth2PasswordRequestForm(BaseRequest):
+    """OAuth2 password grant fields; Swagger sends these url-encoded."""
+
+    username: str
+    password: str
+    grant_type: str | None = None
+    scope: str = ""
+    client_id: str | None = None
+    client_secret: str | None = None
+
+
 class UserUpdatePasswordRequest(BaseRequest):
     password: str
 

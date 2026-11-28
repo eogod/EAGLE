@@ -5,7 +5,8 @@ Module for creating/verify jwt tokens and their validation for authentication
 import time
 
 import jwt
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
