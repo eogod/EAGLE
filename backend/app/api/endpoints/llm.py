@@ -4,13 +4,16 @@ to simplify the creation of a chain relative to the user
 """
 
 import json
-from typing import Annotated
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from litestar import get, post
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.exceptions import HTTPException
+from litestar.params import JSONBody
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api import deps
 from app.core.llm_templ import LLMTemplates
 from app.models import (
     AttackChain,
@@ -28,41 +31,41 @@ from app.schemas.requests import (
 from app.schemas.responses import SuggestActionResponse
 from app.services.agent_chat_service import AgentChatService
 
-router = APIRouter()
 
-AgentServiceDep = Annotated[AgentChatService, Depends(deps.get_agent_chat_service)]
-
-
-@router.post("/query", description="General questions to LLM")
-async def llm_query(request: QueryRequest, service: AgentServiceDep):
+@post("/query", status_code=status.HTTP_200_OK, description="General questions to LLM")
+async def llm_query(
+    data: JSONBody[QueryRequest], chat: NamedDependency[AgentChatService]
+) -> dict[str, Any]:
     """
     Основной эндпоинт для запросов к LLM
     """
     try:
-        result = await service.query_llm(request.prompt, request.provider)
-        return {"success": True, "response": result, "prompt": request.prompt}
+        result = await chat.query_llm(data.prompt, data.provider)
+        return {"success": True, "response": result, "prompt": data.prompt}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-@router.post("/generate/payload")
-async def generate_payload(request: PayloadRequest, service: AgentServiceDep):
+@post("/generate/payload", status_code=status.HTTP_200_OK)
+async def generate_payload(
+    data: JSONBody[PayloadRequest], chat: NamedDependency[AgentChatService]
+) -> dict[str, Any]:
     """
     Генерирует пейлоады для penetration testing
     """
     try:
         # Используем шаблон из конфигурации
         prompt = LLMTemplates.PAYLOAD_GENERATION.format(
-            language=request.language, description=request.description
+            language=data.language, description=data.description
         )
-        result = await service.query_llm(prompt)
+        result = await chat.query_llm(prompt)
 
         # Используем шаблон для генерации команд
         commands_prompt = LLMTemplates.COMMANDS_GENERATION.format(
-            language=request.language, script=result
+            language=data.language, script=result
         )
 
-        commands_result = await service.query_llm(commands_prompt)
+        commands_result = await chat.query_llm(commands_prompt)
 
         # Пытаемся распарсить команды
         try:
@@ -79,8 +82,8 @@ async def generate_payload(request: PayloadRequest, service: AgentServiceDep):
             "success": True,
             "payload": result,
             "commands": commands_data,
-            "language": request.language,
-            "description": request.description,
+            "language": data.language,
+            "description": data.description,
         }
     except Exception as e:
         raise HTTPException(
@@ -88,18 +91,18 @@ async def generate_payload(request: PayloadRequest, service: AgentServiceDep):
         ) from e
 
 
-@router.post("/suggest-action", response_model=SuggestActionResponse)
+@post("/suggest-action", status_code=status.HTTP_200_OK)
 async def suggest_action_from_llm(
-    req: SuggestActionRequest,
-    service: AgentServiceDep,
-    session: AsyncSession = Depends(deps.get_session),
-    current_user: User = Depends(deps.get_current_user),
-):
+    data: JSONBody[SuggestActionRequest],
+    chat: NamedDependency[AgentChatService],
+    session: NamedDependency[AsyncSession],
+    user: NamedDependency[User],
+) -> SuggestActionResponse:
     """suggest action for approve based on process_approved_cmd
     then user fix and send to cmd approve by hand"""
     chain_ca_list: list[AttackChain] = await session.execute(
         select(AttackChain).where(
-            AttackChain.id == req.chain_id,
+            AttackChain.id == data.chain_id,
         )
     )
     chain_ca: AttackChain = chain_ca_list.scalars().first()
@@ -111,7 +114,7 @@ async def suggest_action_from_llm(
     current_phase_n = chain_c_phase.phase or "Reconnaissance"
     res_l_step = await session.execute(
         select(AttackStep)
-        .where(AttackStep.chain_id == req.chain_id)
+        .where(AttackStep.chain_id == data.chain_id)
         .order_by(desc(AttackStep.update_time))
         .limit(3)
     )
@@ -130,14 +133,14 @@ async def suggest_action_from_llm(
         "chain_id": chain_ca.id,
         "user_id": chain_ca.user_id,
         "chain_name": chain_ca.chain_name,
-        "user_email": current_user.email,
+        "user_email": user.email,
         "final_status": chain_ca.final_status,
         "current_phase_name": current_phase_n,
         "last_attack_step": last_attack_steps or "no last step",
     }
     st: str = json.dumps(pre_dict, indent=2)
-    prompt = LLMTemplates.SUGGEST_ACTION_CMD.format(p_command=req.p_command, step=st)
-    llm_raw: str = await service.query_llm(prompt)
+    prompt = LLMTemplates.SUGGEST_ACTION_CMD.format(p_command=data.p_command, step=st)
+    llm_raw: str = await chat.query_llm(prompt)
 
     try:
         llm_json = json.loads(llm_raw)
@@ -148,8 +151,8 @@ async def suggest_action_from_llm(
         ) from exc
 
     return SuggestActionResponse(
-        chain_id=req.chain_id,
-        agent_id=req.display_id,
+        chain_id=data.chain_id,
+        agent_id=data.display_id,
         command=llm_json.get("command"),
         phase=llm_json.get("phase"),
         target_os_type=llm_json.get("target_os_type"),
@@ -158,28 +161,34 @@ async def suggest_action_from_llm(
     )
 
 
-@router.post("/analyze/code", description="Analyze and explain code via LLM")
-async def analyze_code(request: CodeAnalysisRequest, service: AgentServiceDep):
+@post(
+    "/analyze/code",
+    status_code=status.HTTP_200_OK,
+    description="Analyze and explain code via LLM",
+)
+async def analyze_code(
+    data: JSONBody[CodeAnalysisRequest], chat: NamedDependency[AgentChatService]
+) -> dict[str, Any]:
     """
     Анализирует код с помощью LLM
     """
     try:
-        prompt = f"analyze this code and explain it to me\n\n{request.code}"
-        result = await service.query_llm(prompt)
-        return {"success": True, "analysis": result, "code": request.code}
+        prompt = f"analyze this code and explain it to me\n\n{data.code}"
+        result = await chat.query_llm(prompt)
+        return {"success": True, "analysis": result, "code": data.code}
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"error code analysis {str(e)}"
         ) from e
 
 
-@router.get("/providers", description="Return list of LLM providers")
-async def get_providers(service: AgentServiceDep):
+@get("/providers", description="Return list of LLM providers")
+async def get_providers(chat: NamedDependency[AgentChatService]) -> dict[str, Any]:
     """
     Возвращает список доступных провайдеров
     """
     try:
-        providers_list = service.llm_providers()
+        providers_list = chat.llm_providers()
         return {
             "success": True,
             "providers": [
@@ -193,16 +202,32 @@ async def get_providers(service: AgentServiceDep):
         ) from e
 
 
-@router.post("/chat", description="Chat with llm in context of chain")
-async def chat_conversation(req: ChatRequest, service: AgentServiceDep):
+@post(
+    "/chat",
+    status_code=status.HTTP_200_OK,
+    description="Chat with llm in context of chain",
+)
+async def chat_conversation(
+    data: JSONBody[ChatRequest], chat: NamedDependency[AgentChatService]
+) -> dict[str, Any]:
     """
     Эндпоинт для ведения диалога
     """
-    if not req.messages:
+    if not data.messages:
         raise HTTPException(status_code=400, detail="messages list is required")
 
-    result = await service.query_llm_chat(req.messages, req.provider)
+    result = await chat.query_llm_chat(data.messages, data.provider)
     return {
         "success": True,
         "response": result,
     }
+
+
+route_handlers = [
+    llm_query,
+    generate_payload,
+    suggest_action_from_llm,
+    analyze_code,
+    get_providers,
+    chat_conversation,
+]
