@@ -12,7 +12,7 @@ from app.main import app
 
 def login(client: AsyncClient, email: str, password: str):
     return client.post(
-        app.url_path_for("login_access_token"),
+        app.route_reverse("login_access_token"),
         data={"username": email, "password": password},
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
@@ -21,7 +21,7 @@ def login(client: AsyncClient, email: str, password: str):
 def refresh(client: AsyncClient, token: str | None = None):
     """empty body -> backend takes the refresh cookie"""
     body = {"refresh_token": token} if token else None
-    return client.post(app.url_path_for("refresh_token"), json=body)
+    return client.post(app.route_reverse("refresh_token"), json=body)
 
 
 def check_token_expire_time(token, sec, place) -> bool:

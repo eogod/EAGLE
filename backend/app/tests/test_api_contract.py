@@ -12,12 +12,16 @@ CONTRACT = json.loads(
 )
 
 
+def _openapi() -> dict:
+    return app.openapi_schema.to_schema()
+
+
 def _schema(name: str) -> dict:
-    return app.openapi()["components"]["schemas"][name]
+    return _openapi()["components"]["schemas"][name]
 
 
 def test_every_contract_endpoint_exists() -> None:
-    spec = app.openapi()
+    spec = _openapi()
     for endpoint in CONTRACT["endpoints"]:
         assert endpoint["path"] in spec["paths"], endpoint["path"]
         assert endpoint["method"] in spec["paths"][endpoint["path"]], endpoint

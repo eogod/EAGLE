@@ -4,8 +4,8 @@ creation path once SECURITY__REGISTRATION_ENABLED is on
 """
 
 import pytest
-from fastapi import status
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +36,7 @@ async def test_register_new_user_is_forbidden_by_default(
     assert get_settings().security.registration_enabled is False
 
     response = await client.post(
-        app.url_path_for("register_new_user"),
+        app.route_reverse("register_new_user"),
         json=NEW_USER,
         headers=default_user_headers,
     )
@@ -49,7 +49,7 @@ async def test_register_new_user_without_auth_token(
 ) -> None:
     """even worse for anonymous, auth is checked before the gate"""
     response = await client.post(
-        app.url_path_for("register_new_user"),
+        app.route_reverse("register_new_user"),
         json=NEW_USER,
     )
 
@@ -65,7 +65,7 @@ async def test_register_new_user_creates_the_account(
     monkeypatch.setattr(get_settings().security, "registration_enabled", True)
 
     response = await client.post(
-        app.url_path_for("register_new_user"),
+        app.route_reverse("register_new_user"),
         json=NEW_USER,
         headers=default_user_headers,
     )
@@ -87,7 +87,7 @@ async def test_register_new_user_rejects_duplicate_email(
     monkeypatch.setattr(get_settings().security, "registration_enabled", True)
 
     response = await client.post(
-        app.url_path_for("register_new_user"),
+        app.route_reverse("register_new_user"),
         json={**NEW_USER, "email": default_user.email},
         headers=default_user_headers,
     )

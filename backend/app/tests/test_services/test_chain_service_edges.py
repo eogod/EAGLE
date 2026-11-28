@@ -3,7 +3,7 @@
 import uuid
 
 import pytest
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from sqlalchemy import select
 
 from app.core.config import phases

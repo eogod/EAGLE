@@ -8,14 +8,13 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 
-from app.api import deps
 from app.api.deps import AgentRunController
-from app.api.endpoints.agent_chat import get_agent_provider
 from app.core.config import get_settings
 from app.core.security.jwt import create_jwt_token
 from app.main import app
 from app.models import AuthSession, User
-from app.services.llm_service import ToolTurn
+from app.services.agent_chat_service import AgentChatService
+from app.services.llm_service import ChatStreamProvider, ToolTurn
 from app.tests.test_agent.fixtures import FINDINGS, FakeProvider, make_draft
 
 DOC_TEXT = (
@@ -27,9 +26,27 @@ DRAFT = make_draft([1])
 RESEARCH = ToolTurn(content="beacon host uses smb signing [https://lab]", tool_calls=[])
 
 
+_provider_override: ChatStreamProvider | None = None
+
+
 def _fake(replies=(), *, streamed=None) -> FakeProvider:
     """each analysis run starts with the research stage: queue one canned turn"""
     return FakeProvider(replies, tool_replies=[RESEARCH], streamed=streamed)
+
+
+def _provider(provider: ChatStreamProvider) -> None:
+    """litestar has no dependency_overrides, so patch the service method"""
+    global _provider_override  # noqa: PLW0603
+    _provider_override = provider
+
+
+_original_get_provider = AgentChatService.get_provider
+
+
+def _patched_get_provider(self: AgentChatService, **kwargs):
+    if _provider_override is not None:
+        return _provider_override
+    return _original_get_provider(self, **kwargs)
 
 
 def _sse_events(text: str) -> list[tuple[str, dict]]:
@@ -52,13 +69,14 @@ def _sse_events(text: str) -> list[tuple[str, dict]]:
 
 @pytest_asyncio.fixture(autouse=True)
 def agent_state(tmp_path, monkeypatch):
+    global _provider_override  # noqa: PLW0603
+    _provider_override = None
     app.state.agent_run_controller = AgentRunController()
+    monkeypatch.setattr(AgentChatService, "get_provider", _patched_get_provider)
     monkeypatch.setattr(
         "app.services.agent_document_service.AGENT_WORKSPACE_DIR", tmp_path
     )
     yield
-    app.dependency_overrides.pop(get_agent_provider, None)
-    app.dependency_overrides.pop(deps.get_current_user, None)
 
 
 async def _new_session(client: AsyncClient, headers) -> int:
@@ -182,9 +200,7 @@ async def test_run_cancel_requires_ownership(
 ):
     session_id = await _new_session(client, default_user_headers)
     document_id = (await _upload(client, default_user_headers, session_id)).json()["id"]
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(DRAFT)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(DRAFT)]))
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "go", "document_id": document_id},
@@ -205,9 +221,7 @@ async def test_draft_access_requires_ownership(
 ):
     session_id, chain_name = await _new_chained_session(client, default_user_headers)
     document_id = (await _upload(client, default_user_headers, session_id)).json()["id"]
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(DRAFT)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(DRAFT)]))
     await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "build a chain", "document_id": document_id},
@@ -270,9 +284,7 @@ async def test_analysis_stream_and_draft_import(
 ):
     session_id, chain_name = await _new_chained_session(client, default_user_headers)
     document_id = (await _upload(client, default_user_headers, session_id)).json()["id"]
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(DRAFT)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(DRAFT)]))
 
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
@@ -333,7 +345,7 @@ async def test_brief_mode_drafts_without_document(
     client: AsyncClient, default_user_headers
 ):
     session_id = await _new_session(client, default_user_headers)
-    app.dependency_overrides[get_agent_provider] = lambda: _fake([json.dumps(DRAFT)])
+    _provider(_fake([json.dumps(DRAFT)]))
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "phish a user then beacon out", "mode": "plan"},
@@ -355,7 +367,7 @@ async def test_ask_mode_streams_answer_without_draft(
 ):
     session_id, _chain_name = await _new_chained_session(client, default_user_headers)
     provider = _fake(streamed=["command and control ", "was observed."])
-    app.dependency_overrides[get_agent_provider] = lambda: provider
+    _provider(provider)
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "what stage is the beacon?", "mode": "ask"},
@@ -392,9 +404,7 @@ async def test_plan_mode_imports_as_planned_and_is_replaced(
     session_id, chain_name = await _new_chained_session(client, default_user_headers)
     document_id = (await _upload(client, default_user_headers, session_id)).json()["id"]
     plan = {"steps": [dict(DRAFT["steps"][0], command="")]}
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(plan)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(plan)]))
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "plan it", "document_id": document_id, "mode": "plan"},
@@ -426,9 +436,7 @@ async def test_plan_mode_imports_as_planned_and_is_replaced(
     assert again.status_code == 409
 
     # a build proposal replaces the unexecuted plan instead of stacking on it
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(DRAFT)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(DRAFT)]))
     build = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "plan it again", "document_id": document_id, "mode": "plan"},
@@ -468,7 +476,7 @@ async def test_edit_mode_proposes_then_applies_only_after_approval(
         ],
         "summary": "added one step",
     }
-    app.dependency_overrides[get_agent_provider] = lambda: _fake([json.dumps(edits)])
+    _provider(_fake([json.dumps(edits)]))
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "add a step and move to execution", "mode": "edit"},
@@ -512,7 +520,7 @@ async def test_edit_mode_proposes_then_applies_only_after_approval(
 
     # run_step needs its own approval, the edit response cannot smuggle it in
     run_ops = {"operations": [{"op": "run_step", "step_id": rows[0]["id"]}]}
-    app.dependency_overrides[get_agent_provider] = lambda: _fake([json.dumps(run_ops)])
+    _provider(_fake([json.dumps(run_ops)]))
     run = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "run it", "mode": "edit"},
@@ -526,7 +534,9 @@ async def test_edit_mode_proposes_then_applies_only_after_approval(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_providers_endpoint_lists_sources(client: AsyncClient, monkeypatch):
+async def test_providers_endpoint_lists_sources(
+    client: AsyncClient, default_user_headers, monkeypatch
+):
     async def fake_list_models(_cfg):
         return {
             "ollama": {
@@ -550,14 +560,8 @@ async def test_providers_endpoint_lists_sources(client: AsyncClient, monkeypatch
         }
 
     monkeypatch.setattr("app.services.agent_chat_service.list_models", fake_list_models)
-    # this test only checks the payload shape; keep the DB out of it
-    app.dependency_overrides[deps.get_current_user] = lambda: User(
-        user_id="00000000-0000-0000-0000-000000000002",
-        email="providers@example.com",
-        hashed_password="x",
-    )
 
-    response = await client.get("/api/agent/providers")
+    response = await client.get("/api/agent/providers", headers=default_user_headers)
     assert response.status_code == 200
     body = response.json()
     by_id = {item["id"]: item for item in body["providers"]}
@@ -610,9 +614,7 @@ async def test_cancel_completed_run_is_idempotent(
 ):
     session_id = await _new_session(client, default_user_headers)
     document_id = (await _upload(client, default_user_headers, session_id)).json()["id"]
-    app.dependency_overrides[get_agent_provider] = lambda: _fake(
-        [json.dumps(FINDINGS), json.dumps(DRAFT)]
-    )
+    _provider(_fake([json.dumps(FINDINGS), json.dumps(DRAFT)]))
     response = await client.post(
         f"/api/agent/sessions/{session_id}/messages",
         json={"content": "go", "document_id": document_id},

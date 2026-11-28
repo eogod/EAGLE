@@ -9,8 +9,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import pytest
-from fastapi import status
 from httpx import ASGITransport, AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.asyncio import AsyncSession as SqlAsyncSession
@@ -50,7 +50,7 @@ async def test_cookie_only_access_works_without_bearer_header(
 ) -> None:
     await login(client, default_user.email, default_user_password)
 
-    response = await client.get(app.url_path_for("read_current_user"))
+    response = await client.get(app.route_reverse("read_current_user"))
     # no Authorization header was set anywhere, HttpOnly cookie did it
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["email"] == default_user_email
@@ -192,7 +192,7 @@ async def test_logout_revokes_refresh_and_clears_cookies(
 ) -> None:
     await login(client, default_user.email, default_user_password)
 
-    response = await client.post(app.url_path_for("logout"))
+    response = await client.post(app.route_reverse("logout"))
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert response.cookies.get(ACCESS_COOKIE) in (None, "")
     count = await session.scalar(
@@ -202,5 +202,5 @@ async def test_logout_revokes_refresh_and_clears_cookies(
     )
     assert count == 0
     # session is really gone
-    after = await client.get(app.url_path_for("read_current_user"))
+    after = await client.get(app.route_reverse("read_current_user"))
     assert after.status_code == status.HTTP_401_UNAUTHORIZED

@@ -3,8 +3,8 @@ Module for test delete self scenarios
 """
 
 import pytest
-from fastapi import status
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +21,7 @@ async def test_delete_current_user_is_deleted_in_db(
     session: AsyncSession,
 ) -> None:
     response = await client.delete(
-        app.url_path_for("delete_current_user"),
+        app.route_reverse("delete_current_user"),
         headers=default_user_headers,
     )
 

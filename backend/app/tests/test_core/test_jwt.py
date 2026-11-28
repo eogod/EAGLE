@@ -5,8 +5,8 @@ Module for test jwt scenarios and the main weaknesses
 import time
 
 import pytest
-from fastapi import HTTPException
 from freezegun import freeze_time
+from litestar.exceptions import HTTPException
 from pydantic import SecretStr
 
 from app.core.config import get_settings
