@@ -15,7 +15,7 @@
 
 На первых стадиях локальные команды идут через нулевой агент.
 
-Проект разработан на `FastAPI` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), за основу взят [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
+Проект разработан на `Litestar` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), за основу взят [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
 
 ## Требования
 
@@ -126,7 +126,7 @@ docker compose up -d
 # poetry run выполняет команду в venv проекта
 poetry run alembic upgrade head
 ```
-Запуск backend FastAPI
+Запуск backend Litestar
 ```bash
 # небезопасно, только для тестов
 poetry run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000

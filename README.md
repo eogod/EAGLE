@@ -14,7 +14,7 @@ infrastructure.
 
 Commands that are executed locally are executed for the first stages of the chain only through zero agent.
 
-The project is developed using `FastAPI` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), based on [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main) 
+The project is developed using `Litestar` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), based on [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
 
 ## Requirements
 
@@ -109,7 +109,7 @@ docker compose up -d
 # poetry run executes inside the project venv
 poetry run alembic upgrade head
 ```
-Run backend FastAPI
+Run backend Litestar
 ```bash
 # not secure but for tests
 poetry run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
