@@ -7,15 +7,21 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import compare_digest
 
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-
-# from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.staticfiles import StaticFiles
+from litestar import Litestar, Request, Response
+from litestar import status_codes as status
+from litestar.config.cors import CORSConfig
+from litestar.exceptions import (
+    HTTPException,
+    ValidationException,
+)
+from litestar.handlers import asgi
+from litestar.openapi import OpenAPIConfig
+from litestar.openapi.plugins import JsonRenderPlugin, SwaggerRenderPlugin
+from litestar.openapi.spec import Components, SecurityScheme
+from litestar.static_files import create_static_files_router
+from litestar.types import Receive, Scope, Send
 from pydantic import ValidationError
 from sqlalchemy import select
-from starlette.datastructures import Headers
 
 from app.api.api_router import api_router, auth_router, frontend_router
 from app.api.deps import AgentRunController, ChainController
@@ -26,6 +32,7 @@ from app.cmd.local_bash import kill_all
 from app.cmd.mythic_events import MythicEventsService
 from app.core import database_session
 from app.core.config import DEBUG_MODE_C, get_settings
+from app.core.database_session import DatabaseSessionMiddleware
 from app.core.security.password import get_password_hash
 from app.mitre_loader import build_apt_chain_index, load_attack_graph
 from app.models import User
@@ -37,7 +44,7 @@ _mcp_session_manager = eagle_mcp._lowlevel_server._session_manager
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: Litestar):
     """create and manage services for C2"""
     mythic_client = MythicClient()
     events_service = MythicEventsService()
@@ -103,27 +110,17 @@ async def lifespan(app: FastAPI):
     await mythic_client.disconnect()
 
 
-app = FastAPI(
-    title="EAGLE",
-    version="0.0.1",
-    description="Emulated Attack Generator w/ Layered Engine <br>"
-    "<a href='https://github.com/eogod/EAGLE'>source</a> "
-    "<a href='/'>GUI</a> <br><br>",
-    openapi_url="/api/openapi.json",
-    docs_url="/api/docs",
-    lifespan=lifespan,
-)
-
-
 def _api_key_guard(app_asgi):
     """fail-closed when MCP__API_KEY is unset"""
 
-    async def guarded(scope, receive, send):
+    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await app_asgi(scope, receive, send)
             return
         api_key = get_settings().mcp.api_key
-        headers = Headers(scope=scope)
+        headers = {
+            key.decode(): value.decode() for key, value in scope.get("headers", [])
+        }
         provided = headers.get("x-api-key")
         if not provided:
             auth = headers.get("authorization")
@@ -149,76 +146,136 @@ def _api_key_guard(app_asgi):
     return guarded
 
 
+_guarded_mcp = _api_key_guard(_mcp_session_manager.asgi_app)
+
+
+@asgi("/mcp", is_mount=True, copy_scope=True)
+async def mcp_mount(scope: Scope, receive: Receive, send: Send) -> None:
+    await _guarded_mcp(scope, receive, send)
+
+
+async def log_requests(request: Request) -> None:
+    if DEBUG_MODE_C:
+        print(f"\033[1;33mDEBUG:   Request \033[0m: {request.method} {request.url}")
+
+
+def assertion_exception_handler(request: Request, exc: AssertionError) -> Response:
+    """we don't need 500 at bad input"""
+    return Response(
+        content={"detail": str(exc)},
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def validation_exception_handler(request: Request, exc: ValidationError) -> Response:
+    """we don't need 500 at bad value inside"""
+    return Response(
+        content={"detail": str(exc)},
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def request_validation_exception_handler(
+    request: Request, exc: ValidationException
+) -> Response:
+    """keep the client's 422 body validation shape"""
+    return Response(
+        content={"detail": exc.detail},
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    )
+
+
+def http_exception_handler(request: Request, exc: HTTPException) -> Response:
+    """keep the client error body shape the frontend already parses"""
+    return Response(
+        content={"detail": exc.detail},
+        status_code=exc.status_code,
+        headers=exc.headers,
+    )
+
+
+def connection_refused_exception_handler(
+    request: Request, exc: ConnectionRefusedError
+) -> Response:
+    """if something wrong with DB or itz env"""
+    print("\033[1;33mWARNING:   \033[0m DB connection:", exc)
+    return Response(
+        content={"detail": "DB connection error, check docker logs and .env creds"},
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
+
+
+_static_routers = [
+    create_static_files_router(
+        path="/static",
+        directories=[Path(__file__).parent.parent.parent / "frontend"],
+        name="static",
+    )
+]
+_assets_dir = (
+    Path(__file__).resolve().parent.parent.parent.parent
+    / "frontend"
+    / "dist"
+    / "assets"
+)
+if _assets_dir.is_dir():
+    _static_routers.append(
+        create_static_files_router(
+            path="/assets",
+            directories=[_assets_dir],
+            name="frontend_assets",
+        )
+    )
+
+app = Litestar(
+    openapi_config=OpenAPIConfig(
+        title="EAGLE",
+        version="0.0.1",
+        description="Emulated Attack Generator w/ Layered Engine <br>"
+        "<a href='https://github.com/eogod/EAGLE'>source</a> "
+        "<a href='/'>GUI</a> <br><br>",
+        path="/api/docs",
+        render_plugins=[SwaggerRenderPlugin(), JsonRenderPlugin()],
+        components=Components(
+            security_schemes={
+                "BearerAuth": SecurityScheme(
+                    type="http",
+                    scheme="bearer",
+                    bearer_format="JWT",
+                )
+            }
+        ),
+    ),
+    cors_config=CORSConfig(
+        allow_origins=[
+            str(o).rstrip("/") for o in get_settings().security.backend_cors_origins
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    ),
+    route_handlers=[
+        auth_router,
+        api_router,
+        *_static_routers,
+        frontend_router,
+        mcp_mount,
+    ],
+    exception_handlers={
+        AssertionError: assertion_exception_handler,
+        ValidationError: validation_exception_handler,
+        ValidationException: request_validation_exception_handler,
+        HTTPException: http_exception_handler,
+        ConnectionRefusedError: connection_refused_exception_handler,
+    },
+    middleware=[DatabaseSessionMiddleware],
+    before_request=log_requests,
+    lifespan=[lifespan],
+)
+
 _api_key = get_settings().mcp.api_key
-app.mount("/mcp", _api_key_guard(_mcp_session_manager.asgi_app))
 if not _api_key:
     print(
         "\033[1;33mWARNING:   \033[0mMCP__API_KEY is not set, /mcp mount will"
         " answer 401 until you add one to .env"
-    )
-
-app.include_router(auth_router, prefix="/api")
-app.include_router(api_router, prefix="/api")
-
-app.include_router(frontend_router)
-# cookies need an exact origin, not a wildcard
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        str(o).rstrip("/") for o in get_settings().security.backend_cors_origins
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Guards against HTTP Host Header attacks
-# app.add_middleware(
-#    TrustedHostMiddleware,
-#    allowed_hosts=get_settings().security.allowed_hosts,)
-
-
-@app.middleware("http")
-async def log_requests_body(request: Request, call_next):
-    if DEBUG_MODE_C:
-        print(f"\033[1;33mDEBUG:   Request \033[0m: {request.method} {request.url}")
-        try:
-            body = await request.body()
-            if body:
-                print(f"\033[1;33mDEBUG:   Request body \033[0m:{body.decode()}")
-        except Exception:
-            return None
-
-    response = await call_next(request)
-    return response
-
-
-app.mount(
-    "/static",
-    StaticFiles(directory=Path(__file__).parent.parent.parent / "frontend"),
-    name="static",
-)
-
-
-@app.exception_handler(AssertionError)
-async def assertion_exception_handler(request: Request, exc: AssertionError):
-    """we don't need 500 at bad input"""
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
-
-
-@app.exception_handler(ValidationError)
-async def validation_exception_handler(request: Request, exc: ValidationError):
-    """we don't need 500 at bad value inside"""
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
-
-
-@app.exception_handler(ConnectionRefusedError)
-async def connection_refused_exception_handler(
-    request: Request, exc: ConnectionRefusedError
-):
-    """if something wrong with DB or itz env"""
-    print("\033[1;33mWARNING:   \033[0m DB connection:", exc)
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "DB connection error, check docker logs and .env creds"},
     )

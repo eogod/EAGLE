@@ -2,11 +2,13 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from litestar import MediaType, Response, Router, get
+from litestar import status_codes as status
+from litestar.di import Provide
+from litestar.params import FromPath
+from litestar.response import File
 
-from app.api import api_messages, deps
+from app.api import deps
 from app.api.endpoints import (
     agent_chat,
     agent_drafts,
@@ -18,76 +20,84 @@ from app.api.endpoints import (
     tasks,
     users,
 )
+from app.services import s_deps
 
-auth_router = APIRouter()
-auth_router.include_router(auth.router, prefix="/auth", tags=["auth"])
+_dependencies = {
+    "session": Provide(deps.get_session, sync_to_thread=False),
+    "user": Provide(deps.get_current_user, sync_to_thread=False),
+    "ctx": Provide(deps.get_auth_context, sync_to_thread=False),
+    "mythic_client": Provide(deps.get_mythic_client, sync_to_thread=False),
+    "events_service": Provide(deps.get_events_service, sync_to_thread=False),
+    "chain_controller": Provide(deps.get_chain_controller, sync_to_thread=False),
+    "agent_run_controller": Provide(
+        deps.get_agent_run_controller, sync_to_thread=False
+    ),
+    "chain_service": Provide(s_deps.get_chain_service),
+    "command_service": Provide(s_deps.get_command_service),
+    "bash_service": Provide(s_deps.get_bash_service),
+    "payload_service": Provide(s_deps.get_agent_payload_service),
+    "chain_execution_service": Provide(s_deps.get_chain_execution_service),
+    "chat": Provide(deps.get_agent_chat_service),
+    "documents": Provide(deps.get_agent_document_service),
+    "drafts": Provide(deps.get_agent_draft_service),
+    "proposals": Provide(deps.get_chain_proposal_service),
+    "provider": Provide(agent_chat.get_agent_provider, sync_to_thread=False),
+    "services": Provide(tasks.get_step_run_deps, sync_to_thread=False),
+}
 
-api_router = APIRouter(
-    responses={
-        401: {
-            "description": "No `Authorization` access token header, "
-            "token is invalid or user removed",
-            "content": {
-                "application/json": {
-                    "examples": {
-                        "not authenticated": {
-                            "summary": "No authorization token header",
-                            "value": {"detail": "Not authenticated"},
-                        },
-                        "invalid token": {
-                            "summary": "Token validation failed, "
-                            "decode failed, it may be expired or malformed",
-                            "value": {"detail": "Token invalid: {detailed error msg}"},
-                        },
-                        "removed user": {
-                            "summary": api_messages.JWT_ERROR_USER_REMOVED,
-                            "value": {"detail": api_messages.JWT_ERROR_USER_REMOVED},
-                        },
-                    }
-                }
-            },
-        },
-    }
+auth_router = Router(
+    path="/api/auth",
+    tags=["auth"],
+    route_handlers=auth.route_handlers,
+    dependencies={
+        "session": Provide(deps.get_session, sync_to_thread=False),
+        "user": Provide(deps.get_current_user, sync_to_thread=False),
+    },
 )
-api_router.include_router(users.router, prefix="/users", tags=["users"])
-api_router.include_router(tasks.router, prefix="/cmd", tags=["tasks"])
-api_router.include_router(
-    llm.router,
-    prefix="/llm",
-    tags=["llm"],
-    dependencies=[Depends(deps.get_current_user)],
+
+api_router = Router(
+    path="/api",
+    guards=[deps.auth_guard],
+    dependencies=_dependencies,
+    security=[{"BearerAuth": []}],
+    route_handlers=[
+        Router(
+            path="/users",
+            tags=["users"],
+            route_handlers=users.route_handlers,
+        ),
+        Router(
+            path="/cmd",
+            tags=["tasks"],
+            route_handlers=tasks.route_handlers,
+        ),
+        Router(
+            path="/llm",
+            tags=["llm"],
+            route_handlers=llm.route_handlers,
+        ),
+        Router(
+            path="/export-chain",
+            tags=["kill-chain"],
+            route_handlers=kill_chain.route_handlers,
+        ),
+        Router(
+            path="/agent",
+            tags=["agent"],
+            route_handlers=[
+                *agent_sessions.route_handlers,
+                *agent_chat.route_handlers,
+                *agent_drafts.route_handlers,
+                *agent_proposals.route_handlers,
+            ],
+        ),
+    ],
 )
-api_router.include_router(
-    kill_chain.router, prefix="/export-chain", tags=["kill-chain"]
-)
-for _agent_router in (
-    agent_sessions.router,
-    agent_chat.router,
-    agent_drafts.router,
-    agent_proposals.router,
-):
-    api_router.include_router(
-        _agent_router,
-        prefix="/agent",
-        tags=["agent"],
-        dependencies=[Depends(deps.get_current_user)],
-    )
 
 # since same repo
 _frontend_dist = (
     Path(__file__).resolve().parent.parent.parent.parent / "frontend" / "dist"
 )
-
-frontend_router = APIRouter(include_in_schema=False)
-
-# vite application bundle
-_assets_dir = _frontend_dist / "assets"
-if _assets_dir.is_dir():
-    frontend_router.mount(
-        "/assets",
-        StaticFiles(directory=_assets_dir),
-        name="frontend_assets",
-    )
 
 
 def _bundle_file(parts: list[str]) -> Path | None:
@@ -111,31 +121,45 @@ def _bundle_file(parts: list[str]) -> Path | None:
     return current if current.is_file() else None
 
 
-@frontend_router.get("/{full_path:path}", response_class=HTMLResponse)
-async def serve_frontend(full_path: str):
+@get("/{full_path:path}", include_in_schema=False, name="serve_frontend")
+async def serve_frontend(full_path: FromPath[str]) -> Response | File:
     if full_path.startswith("api/"):
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return Response(
+            content={"detail": "Not Found"},
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
 
     if full_path:
         parts = full_path.split("/")
 
         # probes get a plain 404, client-side routes need the SPA shell
         if ".." in parts:
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
+            return Response(
+                content={"detail": "Not Found"},
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
 
         bundle_file = _bundle_file(parts)
         if bundle_file is not None:
-            return FileResponse(bundle_file)
+            return File(bundle_file)
 
     index = _frontend_dist / "index.html"
     # print(index)
     if not index.exists():
-        return HTMLResponse(
+        return Response(
             content=(
                 "<!doctype html><meta charset='utf-8'>"
                 "<title>EAGLE</title>"
                 "<p>frontend is not built, RTFM bro</p>"
             ),
-            status_code=503,
+            media_type=MediaType.HTML,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
-    return HTMLResponse(content=index.read_text(encoding="utf-8"), status_code=200)
+    return Response(
+        content=index.read_text(encoding="utf-8"),
+        media_type=MediaType.HTML,
+        status_code=status.HTTP_200_OK,
+    )
+
+
+frontend_router = Router(path="/", route_handlers=[serve_frontend])
