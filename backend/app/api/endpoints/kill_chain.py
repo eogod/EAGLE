@@ -2,23 +2,21 @@
 with LLM summarization of whole chain"""
 
 import datetime
-import io
 import json
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from litestar import Response, get
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.params import FromPath, FromQuery
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api import deps
 from app.core.llm_templ import LLMTemplates
 from app.models import AttackChain, AttackStep, User
 from app.services.llm_service import llm_service
-
-router = APIRouter()
 
 # TODO: add POST /import-chain that reads this export format back into planned steps.
 
@@ -97,13 +95,13 @@ async def prepare_export_data(chain_id: int, session: AsyncSession) -> dict[str,
     return data_dict
 
 
-@router.get("/json/{chain_id}")
+@get("/json/{chain_id:int}", status_code=status.HTTP_200_OK)
 async def export_json(
-    chain_id: int,
-    is_with_llm: bool = False,
-    session: AsyncSession = Depends(deps.get_session),
-    current_user: User = Depends(deps.get_current_user),
-) -> StreamingResponse:
+    chain_id: FromPath[int],
+    session: NamedDependency[AsyncSession],
+    user: NamedDependency[User],
+    is_with_llm: FromQuery[bool] = False,
+) -> Response:
     """export chain to JSON"""
     data: dict = await prepare_export_data(chain_id, session)
     chain_ca: list[AttackChain] = await session.execute(
@@ -114,7 +112,6 @@ async def export_json(
     chain_name: str = chain_c.chain_name
     if is_with_llm:
         data_s = json.dumps(data, ensure_ascii=False, indent=4)
-        # TODO: add filter for llm in
         llm_a: str = await llm_service.query_llm(
             LLMTemplates.CHAIN_SUMMARIZATION.format(data=data_s)
         )
@@ -122,12 +119,9 @@ async def export_json(
     else:
         data_e = {"chain_name": chain_name, "chain": data, "llm": "28"}
     json_str = json.dumps(data_e, ensure_ascii=False, indent=2)
-    json_bytes = json_str.encode("utf-8")
 
-    file_like = io.BytesIO(json_bytes)
-
-    return StreamingResponse(
-        file_like,
+    return Response(
+        content=json_str.encode("utf-8"),
         media_type="application/json",
         headers={  # as file for download
             "Content-Disposition": f"attachment; filename=export_{chain_name}.json"
@@ -135,13 +129,13 @@ async def export_json(
     )
 
 
-@router.get("/yaml/{chain_id}")
+@get("/yaml/{chain_id:int}", status_code=status.HTTP_200_OK)
 async def export_yaml(
-    chain_id: int,
-    is_with_llm: bool = False,
-    session: AsyncSession = Depends(deps.get_session),
-    current_user: User = Depends(deps.get_current_user),
-) -> StreamingResponse:
+    chain_id: FromPath[int],
+    session: NamedDependency[AsyncSession],
+    user: NamedDependency[User],
+    is_with_llm: FromQuery[bool] = False,
+) -> Response:
     """export chain to YAML"""
     data = await prepare_export_data(chain_id, session)
     chain_ca: list[AttackChain] = await session.execute(
@@ -159,11 +153,9 @@ async def export_yaml(
     else:
         data_e = {"chain_name": chain_name, "chain": data, "llm": "28"}
     yaml_str = yaml.dump(data_e, allow_unicode=True, default_flow_style=False, indent=2)
-    yaml_bytes = yaml_str.encode("utf-8")
 
-    file_like = io.BytesIO(yaml_bytes)
-    return StreamingResponse(
-        file_like,
+    return Response(
+        content=yaml_str.encode("utf-8"),
         media_type="application/x-yaml",
         headers={  # as file for download
             "Content-Disposition": f"attachment; filename=export_{chain_name}.yaml"
@@ -172,3 +164,9 @@ async def export_yaml(
 
 
 # TODO: export a run manifest too: run id, timings, artifacts and assertion results.
+
+
+route_handlers = [
+    export_json,
+    export_yaml,
+]
