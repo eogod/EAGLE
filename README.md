@@ -23,6 +23,8 @@ So far, this has been tested on latest `Kali Linux` and `Parrot OS`. Debian, if 
 
 The main requirement is `python3.14` and above.
 
+The C2 side must be [`Mythic v4`](https://github.com/its-a-feature/Mythic/tree/Mythic-v4.0.0): EAGLE uses the v4 transport and builds [v4 agents](https://github.com/MythicAgents/Apollo/tree/Mythic-v4.0.0).
+
 If you decide not to deploy using Docker, you should use `PostgreSQL 18`.
 
 The minimum RAM requirement is 2-4GB, but 8GB is recommended due to agents, profiles from Mythic C2, and zero agent itself.

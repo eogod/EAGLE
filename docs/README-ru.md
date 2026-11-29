@@ -29,6 +29,8 @@ mythic на удалённом хосте, нулевой агент на дру
 
 Требуется `python3.14` или новее.
 
+Со стороны C2 нужен [`Mythic v4`](https://github.com/its-a-feature/Mythic/tree/Mythic-v4.0.0): EAGLE использует транспорт v4 и собирает [агентов v4](https://github.com/MythicAgents/Apollo/tree/Mythic-v4.0.0).
+
 Если вы решите не разворачивать через Docker, используйте `PostgreSQL 18`.
 
 Минимальный объём RAM: 2-4 ГБ, но рекомендуется 8 ГБ из-за агентов, профилей

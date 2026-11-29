@@ -16,7 +16,7 @@ are in the [README](../README.md).
 | Backend | Python 3.14, Litestar 2.25, Pydantic 2, SQLAlchemy 2.1 async + asyncpg, Alembic |
 | Data | PostgreSQL 18 (durable), Valkey 8.1 via `redis-py` (Redis protocol, hot events only) |
 | Auth | PyJWT, bcrypt |
-| C2 | Mythic 0.3.0rc9 client and GraphQL API |
+| C2 | Mythic 0.3.0rc10 client and GraphQL API |
 | LLM | Ollama, OpenRouter / OpenAI-compatible endpoints, g4f pool |
 | Agent / tooling | MCP 2.3 server, MITRE ATT&CK JSON loaded at startup |
 | Frontend | React 19, Vite 8, React Router 7, Tailwind 4, assistant-ui, Phosphor icons |
