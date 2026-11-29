@@ -68,6 +68,8 @@ class MythicClient:
 
     @property
     def connected(self) -> bool:
+        # TODO: this is the boot-time login result, not a live probe. Track the
+        # websocket state instead of leaving _instance set after a restart.
         return self._instance is not None
 
     @property
@@ -114,11 +116,15 @@ class MythicClient:
         """create payload and save, nt-merlin-http by default,
         build is async, watcher in events service tracks build phase"""
         if lhost == "local":
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("1.1", 80))
-                lhost = s.getsockname()[0]
+            server_ip = os.getenv("MYTHIC__SERVER_IP", "")
+            if server_ip and server_ip not in ("127.0.0.1", "localhost"):
+                lhost = server_ip
+            else:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(("1.1", 80))
+                    lhost = s.getsockname()[0]
         if lport == -1:
-            lport = os.getenv("MYTHIC__PAYLOAD_PORT_HTTP")
+            lport = int(os.getenv("MYTHIC__PAYLOAD_PORT_HTTP", "80"))
         if payload_type == "None":
             payload_type = {
                 "Windows": "merlin",
@@ -136,7 +142,7 @@ class MythicClient:
                 {
                     "c2_profile": "http",
                     "c2_profile_parameters": {
-                        "callback_host": lhost,
+                        "callback_host": f"http://{lhost}",
                         "callback_port": lport,
                     },
                 }
@@ -152,7 +158,7 @@ class MythicClient:
             raise RuntimeError(payload_response.get("error", "payload build refused"))
         p_payload = await mythic.get_payload_by_uuid(
             mythic=self._instance,
-            uuid=p_uuid,
+            payload_uuid=p_uuid,
             custom_return_attributes="id uuid",
         )
         p_id = int(p_payload.get("id", 0) or 0)

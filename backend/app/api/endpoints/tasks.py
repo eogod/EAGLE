@@ -29,6 +29,7 @@ from sqlalchemy import select
 
 from app.agent.edit_plan import StepSnapshot, step_fingerprint
 from app.api.deps import AuthContext, ChainController
+from app.cmd.c2_tool import MythicClient
 from app.cmd.mythic_events import MythicEventsService
 from app.core.config import get_settings
 from app.models import Agent, User
@@ -236,6 +237,22 @@ async def update_agent(
     _, chain_id, phase_name = await chain_service.get_chain_n_phase(chain_name, user)
     result = await payload_service.register_agent(rhost, chain_id, phase_name)
     return NewAgentResponse(**result)
+
+
+@get(
+    "/mythic-status",
+    status_code=status.HTTP_200_OK,
+    description="Mythic connection state as seen by this backend process",
+)
+async def read_mythic_status(
+    mythic_client: NamedDependency[MythicClient],
+) -> dict[str, Any]:
+    """no probe here: the lifespan already owns the single connection attempt"""
+    cfg = get_settings().mythic
+    return {
+        "connected": mythic_client.connected,
+        "server": f"{cfg.server_ip}:{cfg.server_port}",
+    }
 
 
 @get(
@@ -742,6 +759,7 @@ route_handlers = [
     run_agent_command,
     new_agent,
     update_agent,
+    read_mythic_status,
     read_agent_status,
     read_step_snapshot,
     step_events,

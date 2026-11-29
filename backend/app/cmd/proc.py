@@ -186,9 +186,7 @@ async def check_and_process_agent_cmd(
         )
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="The command was aborted by C2, the step/agent not saved,"
-            " but you can bypass this issue using agent commands"
-            " and shell scripts for long time tasks.",
+            detail=f"Mythic {tool_n} task for callback {cb.display_id} failed: {e}",
         ) from e
     # for reproducibility
     rhost, agent_os, agent_status = await mythic_client.get_os_by_display_id(
@@ -295,9 +293,7 @@ async def check_and_process_local_cmd(
         )
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="The command was aborted by C2, the step was not saved,"
-            " but you can bypass this issue using bash scripts"
-            " for long time tasks.",
+            detail=f"Mythic shell task for callback {display_id} failed: {e}",
         ) from e
     p_id, p_uuid = await mythic_client.get_payload_ids(display_id)
 

@@ -13,6 +13,7 @@
     { "method": "patch", "path": "/api/cmd/chain/{chain_id}/draft-steps/{step_id}" },
     { "method": "delete", "path": "/api/cmd/chain/{chain_id}/draft-steps/{step_id}" },
     { "method": "post", "path": "/api/cmd/steps/{step_id}/run" },
+    { "method": "get", "path": "/api/cmd/mythic-status" },
     { "method": "get", "path": "/api/cmd/step/{step_id}" },
     { "method": "patch", "path": "/api/cmd/step/{step_id}" },
     { "method": "delete", "path": "/api/cmd/step/{step_id}" },

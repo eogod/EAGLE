@@ -3571,20 +3571,20 @@ reference = "mirror"
 
 [[package]]
 name = "mythic"
-version = "0.3.0rc9"
+version = "0.3.0rc10"
 description = "Interact with Mythic C2 Framework Instances"
 optional = false
 python-versions = "*"
 groups = ["main"]
 files = [
-    {file = "mythic-0.3.0rc9-py3-none-any.whl", hash = "sha256:b0b832eae1ab2fe0a0250037f0fa08157f9f992e84bc23bed1152e76fe21eabf"},
-    {file = "mythic-0.3.0rc9.tar.gz", hash = "sha256:b5bbfac301c1c42db35abf5ea731c5808aa9b0d9265f3d16e0f0c0bb25d56de0"},
+    {file = "mythic-0.3.0rc10-py3-none-any.whl", hash = "sha256:fe08c351115157d2fa356efcd9c3516089c0e08533cfe2b7d9a3c7dcd675a67b"},
+    {file = "mythic-0.3.0rc10.tar.gz", hash = "sha256:6845f6077c2de73aa27a3fbe38dc99b769eb9189b00a69d038bdd3fcafdfe580"},
 ]
 
 [package.dependencies]
 aiohttp = "*"
 asyncio = "*"
-gql = {version = "4.0", extras = ["aiohttp", "websockets"]}
+gql = {version = ">=4.0,<5", extras = ["aiohttp", "websockets"]}
 pycryptodome = "*"
 
 [package.source]
@@ -5696,4 +5696,4 @@ reference = "mirror"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<4.0"
-content-hash = "30c0bb965af0f3e7bb8ba8167e1005298441263fad6c256192517d8ec48ee97f"
+content-hash = "c9992de79bb4747c1624cf80d10dbc8d63ff460c5d0c427837376b6334f19f9a"
