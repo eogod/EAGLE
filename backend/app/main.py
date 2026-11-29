@@ -213,10 +213,7 @@ _static_routers = [
     )
 ]
 _assets_dir = (
-    Path(__file__).resolve().parent.parent.parent.parent
-    / "frontend"
-    / "dist"
-    / "assets"
+    Path(__file__).resolve().parent.parent.parent / "frontend" / "dist" / "assets"
 )
 if _assets_dir.is_dir():
     _static_routers.append(

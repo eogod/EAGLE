@@ -1,5 +1,6 @@
 """module for route http paths, format http responses"""
 
+import mimetypes
 from pathlib import Path
 
 from litestar import MediaType, Response, Router, get
@@ -121,30 +122,9 @@ def _bundle_file(parts: list[str]) -> Path | None:
     return current if current.is_file() else None
 
 
-@get("/{full_path:path}", include_in_schema=False, name="serve_frontend")
-async def serve_frontend(full_path: FromPath[str]) -> Response | File:
-    if full_path.startswith("api/"):
-        return Response(
-            content={"detail": "Not Found"},
-            status_code=status.HTTP_404_NOT_FOUND,
-        )
-
-    if full_path:
-        parts = full_path.split("/")
-
-        # probes get a plain 404, client-side routes need the SPA shell
-        if ".." in parts:
-            return Response(
-                content={"detail": "Not Found"},
-                status_code=status.HTTP_404_NOT_FOUND,
-            )
-
-        bundle_file = _bundle_file(parts)
-        if bundle_file is not None:
-            return File(bundle_file)
-
+def _index_response() -> Response:
+    """SPA shell, or a build hint when dist is missing"""
     index = _frontend_dist / "index.html"
-    # print(index)
     if not index.exists():
         return Response(
             content=(
@@ -162,4 +142,44 @@ async def serve_frontend(full_path: FromPath[str]) -> Response | File:
     )
 
 
-frontend_router = Router(path="/", route_handlers=[serve_frontend])
+@get("/", include_in_schema=False, name="serve_frontend_root")
+async def serve_frontend_root() -> Response:
+    """the :path catch-all cannot match an empty path, so root needs its own route"""
+    return _index_response()
+
+
+@get("/{full_path:path}", include_in_schema=False, name="serve_frontend")
+async def serve_frontend(full_path: FromPath[str]) -> Response | File:
+    # litestar hands path params over with a leading slash, so split would
+    # start with an empty part and never match a real file
+    clean_path = full_path.lstrip("/")
+    if clean_path.startswith("api/"):
+        return Response(
+            content={"detail": "Not Found"},
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    if clean_path:
+        parts = clean_path.split("/")
+
+        # probes get a plain 404, client-side routes need the SPA shell
+        if ".." in parts:
+            return Response(
+                content={"detail": "Not Found"},
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        bundle_file = _bundle_file(parts)
+        if bundle_file is not None:
+            # built js/css must arrive with a browser-friendly type, otherwise
+            # module scripts are rejected and the SPA stays blank
+            return File(
+                bundle_file,
+                media_type=mimetypes.guess_type(bundle_file.name)[0],
+                content_disposition_type="inline",
+            )
+
+    return _index_response()
+
+
+frontend_router = Router(path="/", route_handlers=[serve_frontend_root, serve_frontend])

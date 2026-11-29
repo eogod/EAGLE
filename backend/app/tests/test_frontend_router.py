@@ -9,7 +9,7 @@ import pytest
 from litestar.response import File
 
 from app.api import api_router
-from app.api.api_router import serve_frontend
+from app.api.api_router import serve_frontend, serve_frontend_root
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -38,6 +38,26 @@ async def test_frontend_router_serves_a_nested_file(dist: Path) -> None:
 
     assert isinstance(response, File)
     assert Path(response.file_path) == dist / "assets" / "index.js"
+
+
+async def test_frontend_router_serves_a_file_with_the_litestar_leading_slash(
+    dist: Path,
+) -> None:
+    """litestar passes path params as "/assets/index.js", not "assets/index.js" """
+    (dist / "assets").mkdir()
+    (dist / "assets" / "index.js").write_text("console.log(3)", encoding="utf-8")
+
+    response = await serve_frontend.fn("/assets/index.js")
+
+    assert isinstance(response, File)
+    assert Path(response.file_path) == dist / "assets" / "index.js"
+
+
+async def test_frontend_router_serves_the_root(dist: Path) -> None:
+    """the :path catch-all cannot match an empty path, root has its own handler"""
+    response = await serve_frontend_root.fn()
+
+    assert response.content == "<html>spa</html>"
 
 
 async def test_frontend_router_ignores_a_symlink_out_of_dist(dist: Path) -> None:
