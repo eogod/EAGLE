@@ -21,6 +21,7 @@ from app.models import (
     User,
 )
 from app.services.agent_scope import owned_chain, owned_draft, owned_session
+from app.services.step_order import sort_steps
 
 # ask-mode chain snapshot is bounded so a long chain cannot eat the context
 _MAX_CHAIN_CONTEXT_CHARS = 8000
@@ -225,10 +226,9 @@ class AgentDraftService:
             )
         )
         steps = await self.session.scalars(
-            select(AttackStep)
-            .where(AttackStep.chain_id == chain.id)
-            .order_by(AttackStep.id)
+            select(AttackStep).where(AttackStep.chain_id == chain.id)
         )
+        steps = sort_steps(list(steps))
         lines = [
             f"Chain: {chain.chain_name}",
             f"Current phase: {current or 'unknown'}",

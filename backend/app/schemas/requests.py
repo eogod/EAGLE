@@ -60,6 +60,15 @@ class DraftStepCreate(BaseRequest):
     delay_before_secs: int = 0
 
 
+class MoveStepRequest(BaseRequest):
+    """drop target for a dragged step; null before_step_id means append"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phase: str = Field(min_length=1, max_length=64)
+    before_step_id: int | None = None
+
+
 class RunStepRequest(BaseRequest):
     expected_step_fingerprint: str | None = Field(default=None, max_length=64)
 

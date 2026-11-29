@@ -40,6 +40,7 @@ from app.schemas.requests import (
     BashCommandRequest,
     DraftStepCreate,
     LocalCommandRequest,
+    MoveStepRequest,
     NewAgentRequest,
     NewChainRequest,
     RunStepRequest,
@@ -383,10 +384,26 @@ async def delete_step(
     return {"status": "deleted", "step_id": step_id}
 
 
+@post(
+    "/chain/{chain_id:int}/steps/{step_id:int}/move",
+    status_code=status.HTTP_200_OK,
+    description="Move a step inside its phase or into another phase",
+)
+async def move_step(
+    chain_id: FromPath[int],
+    step_id: FromPath[int],
+    data: JSONBody[MoveStepRequest],
+    user: NamedDependency[User],
+    chain_service: NamedDependency[ChainService],
+) -> dict[str, Any]:
+    return await chain_service.move_step(
+        chain_id, step_id, user, data.phase, data.before_step_id
+    )
+
+
 @patch(
     "/step/{step_id:int}",
-    description="Edit a specific step fields, "
-    "then move step to the end of current phase",
+    description="Edit a specific step fields",
 )
 async def edit_step(
     step_id: FromPath[int],
@@ -767,6 +784,7 @@ route_handlers = [
     read_chain_info,
     read_chain_with_steps,
     delete_step,
+    move_step,
     edit_step,
     set_phase_timing,
     next_phase,

@@ -18,6 +18,7 @@ from app.cmd.proc import (
 from app.core import database_session
 from app.models import Agent, AttackStep
 from app.services.llm_service import analyze_command_output_with_llm
+from app.services.step_order import sort_steps
 from app.services.step_reuse import apply_execution, reusable
 
 logger = logging.getLogger(__name__)
@@ -216,4 +217,4 @@ class ChainExecutionService:
             and not s.is_draft
             and s.command.strip()
         ]
-        return sorted(executable, key=lambda step: step.id)
+        return sort_steps(executable)

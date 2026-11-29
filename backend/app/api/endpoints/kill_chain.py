@@ -17,8 +17,17 @@ from sqlalchemy.orm import selectinload
 from app.core.llm_templ import LLMTemplates
 from app.models import AttackChain, AttackStep, User
 from app.services.llm_service import llm_service
+from app.services.step_order import step_order_key
 
 # TODO: add POST /import-chain that reads this export format back into planned steps.
+
+
+def _sorted_relation(rel_key: str, related_obj: Any) -> list[Any]:
+    """chain steps follow the editor order, other relations fall back to id"""
+    related_list = list(related_obj)
+    if rel_key == "attack_step":
+        return sorted(related_list, key=step_order_key)
+    return sorted(related_list, key=lambda x: getattr(x, "id", None))
 
 
 def result_to_dict_recursive(
@@ -61,9 +70,7 @@ def result_to_dict_recursive(
             # process related objects
             if related_obj is not None:
                 if rel.uselist:
-                    # try to sort by id dict attr
-                    related_list = list(related_obj)
-                    related_list.sort(key=lambda x: getattr(x, "id", None))
+                    related_list = _sorted_relation(rel.key, related_obj)
                     # recursive as list Result from generator
                     data[rel.key] = [
                         result_to_dict_recursive(child, visited.copy())
