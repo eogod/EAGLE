@@ -94,6 +94,21 @@ describe('saved steps', () => {
   })
 })
 
+describe('step order', () => {
+  it('moves a step to a phase before another step', async () => {
+    const body = { phase: 'Execution', before_step_id: 11 }
+    await stepApi.moveStep(5, 9, body)
+
+    expect(lastCall()).toMatchObject({
+      method: 'post',
+      url: '/cmd/chain/5/steps/9/move',
+      body,
+    })
+    expectContractEndpoint('post', `/api${lastCall().url}`)
+    expect(Object.keys(lastCall().body)).toEqual(requestFields('MoveStepRequest'))
+  })
+})
+
 describe('phase timing', () => {
   it('sends phase and enabled as query params', async () => {
     await stepApi.updatePhaseTiming(5, 'Execution', false)

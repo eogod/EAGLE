@@ -94,6 +94,9 @@ export const stepApi = {
   deleteDraftStep: (chainId, stepId) =>
     api.delete(`${BASE}/chain/${chainId}/draft-steps/${stepId}`).then((res) => res.data),
 
+  moveStep: (chainId, stepId, body) =>
+    api.post(`${BASE}/chain/${chainId}/steps/${stepId}/move`, body).then((res) => res.data),
+
   // the command comes from the db, so a run never races a stale editor value
   runStoredStep: (stepId) =>
     api

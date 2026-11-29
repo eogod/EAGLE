@@ -1,6 +1,12 @@
 import { useRef, useEffect, useState } from 'react'
 import { STEP_TYPES, STEP_STATUS } from '../entities/types'
-import { ArrowClockwiseIcon, PlayIcon } from '@phosphor-icons/react'
+import {
+  ArrowClockwiseIcon,
+  CaretDownIcon,
+  CaretUpIcon,
+  DotsSixVerticalIcon,
+  PlayIcon,
+} from '@phosphor-icons/react'
 import { useMinify } from '../context/useMinify.js'
 import {
   Input,
@@ -70,7 +76,24 @@ const ResizeHandle = ({ onStart, onFit, title }) => (
   </div>
 )
 
-export const StepCard = ({ step, ordinal, onRun, onDelete, onCopy, onUpdate, timing }) => {
+export const StepCard = ({
+  step,
+  ordinal,
+  onRun,
+  onDelete,
+  onCopy,
+  onUpdate,
+  timing,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp = false,
+  canMoveDown = false,
+  onDragStart,
+  onDragEnd,
+  dragging = false,
+  canDrag = false,
+}) => {
+  const cardRef = useRef(null)
   const cmdRef = useRef(null)
   const outRef = useRef(null)
   const heightKey = `${step.chain_name}:${step.id ? `step-${step.id}` : `temp-${step._tempId}`}`
@@ -194,12 +217,49 @@ export const StepCard = ({ step, ordinal, onRun, onDelete, onCopy, onUpdate, tim
 
   return (
     <div
+      ref={cardRef}
       className={`mb-2.5 rounded-lg border bg-card p-3 transition-colors hover:border-default ${
         isPlanned ? 'border-dashed border-default' : 'border-subtle'
-      }`}
+      } ${dragging ? 'opacity-60' : ''}`}
     >
       {/* card types depends on proc.py */}
       <div className="mb-2.5 flex items-center gap-2">
+        <button
+          type="button"
+          draggable={canDrag}
+          disabled={!canDrag}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onDragStart={(e) => {
+            e.stopPropagation()
+            e.dataTransfer.effectAllowed = 'move'
+            e.dataTransfer.setData('text/plain', String(step.id))
+            if (cardRef.current) {
+              try {
+                e.dataTransfer.setDragImage(cardRef.current, 16, 16)
+              } catch {
+                // synthetic drag sources have no drag image
+              }
+            }
+            onDragStart?.(step)
+          }}
+          onDragEnd={(e) => {
+            e.stopPropagation()
+            onDragEnd?.()
+          }}
+          title={
+            canDrag ? 'Drag to reorder or move to another phase' : 'Save the step before reordering'
+          }
+          aria-label="Drag to reorder"
+          className={`-ml-1 flex h-7 w-5 shrink-0 items-center justify-center rounded text-muted transition-colors ${
+            canDrag
+              ? 'cursor-grab hover:text-primary active:cursor-grabbing'
+              : 'cursor-not-allowed opacity-40'
+          }`}
+        >
+          <DotsSixVerticalIcon size={14} />
+        </button>
+
         <Input
           as="select"
           value={step.step_type === STEP_TYPES.BASH ? STEP_TYPES.LOCAL : step.step_type}
@@ -392,12 +452,42 @@ export const StepCard = ({ step, ordinal, onRun, onDelete, onCopy, onUpdate, tim
         </ActionButton>
 
         {step.id && (
-          <span
-            className="ml-1 font-mono text-[11px] tabular-nums text-muted"
-            title={`step id ${step.id}`}
-          >
-            {ordinal ?? step.id}
-          </span>
+          <>
+            <span
+              className="ml-1 font-mono text-[11px] tabular-nums text-muted"
+              title={`step id ${step.id}`}
+            >
+              {ordinal ?? step.id}
+            </span>
+            <span className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onMoveUp?.(step)
+                }}
+                disabled={!canMoveUp}
+                title="Move step up"
+                aria-label="Move step up"
+                className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-card-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <CaretUpIcon size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onMoveDown?.(step)
+                }}
+                disabled={!canMoveDown}
+                title="Move step down"
+                aria-label="Move step down"
+                className="flex h-5 w-5 items-center justify-center rounded text-muted transition-colors hover:bg-card-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <CaretDownIcon size={12} />
+              </button>
+            </span>
+          </>
         )}
 
         <RunButton

@@ -31,13 +31,89 @@ export const Column = ({
   existingOrders,
   timing,
   onTogglePhaseTiming,
+  onMoveStep,
+  onMoveBy,
+  onReorderStart,
+  onReorderEnd,
+  draggedStep,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [beforeDropdownOpen, setBeforeDropdownOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [beforeSearch, setBeforeSearch] = useState('')
+  const [dropHint, setDropHint] = useState(null)
   const dropdownRef = useRef(null)
   const beforeDropdownRef = useRef(null)
+
+  const canReorder = (step) =>
+    step.id != null && step.status !== 'submitted' && step.status !== 'running'
+
+  // a drop between unsaved cards still has to map onto real server rows
+  const nextSavedId = (from) => {
+    for (let i = from; i < steps.length; i += 1) {
+      if (steps[i].id != null) return steps[i].id
+    }
+    return null
+  }
+
+  const beforeIdFor = (index, side) =>
+    side === 'before' ? (steps[index]?.id ?? nextSavedId(index)) : nextSavedId(index + 1)
+
+  const dropSide = (event) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  }
+
+  const onCardDragOver = (event, step) => {
+    if (!draggedStep) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    if (step.id === draggedStep.id || step.id == null) {
+      setDropHint(null)
+      return
+    }
+    setDropHint({ stepId: step.id, side: dropSide(event) })
+  }
+
+  const onCardDrop = (event, index) => {
+    if (!draggedStep) return
+    event.preventDefault()
+    event.stopPropagation()
+    const beforeId = beforeIdFor(index, dropSide(event))
+    setDropHint(null)
+    if (beforeId === draggedStep.id) return
+    onMoveStep?.(draggedStep, phase.name, beforeId)
+  }
+
+  const onEndDragOver = (event) => {
+    if (!draggedStep) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    setDropHint({ end: true })
+  }
+
+  const onEndDrop = (event) => {
+    if (!draggedStep) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDropHint(null)
+    onMoveStep?.(draggedStep, phase.name, null)
+  }
+
+  const endDrag = () => {
+    setDropHint(null)
+    onReorderEnd?.()
+  }
+
+  const dropLine = (stepId) => {
+    if (dropHint?.stepId !== stepId) return ''
+    if (dropHint.side === 'before') {
+      return "before:absolute before:-top-1.5 before:left-0 before:right-0 before:h-0.5 before:rounded-full before:bg-accent before:content-['']"
+    }
+    return "after:absolute after:-bottom-1.5 after:left-0 after:right-0 after:h-0.5 after:rounded-full after:bg-accent after:content-['']"
+  }
 
   const dwellSecs = steps.reduce(
     (sum, step) => sum + (step.delay_enabled === false ? 0 : (step.delay_before_secs ?? 0)),
@@ -254,17 +330,51 @@ export const Column = ({
             </div>
           ) : (
             steps.map((step, stepIndex) => (
-              <StepCard
+              <div
                 key={step._tempId ? `temp-${step._tempId}` : step.id}
-                step={step}
-                ordinal={stepIndex + 1}
-                onRun={onRunStep}
-                onDelete={onDeleteStep}
-                onCopy={onCopyStep}
-                onUpdate={onUpdateStep}
-                timing={timing}
-              />
+                className={`relative ${dropLine(step.id)}`}
+                onDragOver={(e) => onCardDragOver(e, step)}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) {
+                    setDropHint((hint) => (hint?.stepId === step.id ? null : hint))
+                  }
+                }}
+                onDrop={(e) => onCardDrop(e, stepIndex)}
+              >
+                <StepCard
+                  step={step}
+                  ordinal={stepIndex + 1}
+                  onRun={onRunStep}
+                  onDelete={onDeleteStep}
+                  onCopy={onCopyStep}
+                  onUpdate={onUpdateStep}
+                  timing={timing}
+                  onMoveUp={(target) => onMoveBy?.(target, -1)}
+                  onMoveDown={(target) => onMoveBy?.(target, 1)}
+                  canMoveUp={canReorder(step) && stepIndex > 0 && steps[stepIndex - 1].id != null}
+                  canMoveDown={
+                    canReorder(step) &&
+                    stepIndex < steps.length - 1 &&
+                    steps[stepIndex + 1].id != null &&
+                    (stepIndex + 2 >= steps.length || steps[stepIndex + 2].id != null)
+                  }
+                  onDragStart={onReorderStart}
+                  onDragEnd={endDrag}
+                  dragging={draggedStep?.id != null && draggedStep.id === step.id}
+                  canDrag={canReorder(step)}
+                />
+              </div>
             ))
+          )}
+        </div>
+
+        <div
+          onDragOver={onEndDragOver}
+          onDrop={onEndDrop}
+          className={`relative ${draggedStep ? 'min-h-6' : 'h-0'}`}
+        >
+          {dropHint?.end && draggedStep && (
+            <div className="absolute -top-1 left-0 right-0 h-0.5 rounded-full bg-accent" />
           )}
         </div>
 
