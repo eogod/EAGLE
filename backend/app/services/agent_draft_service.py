@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from app.models import (
     User,
 )
 from app.services.agent_scope import owned_chain, owned_draft, owned_session
+from app.services.step_order import sort_steps
 
 # ask-mode chain snapshot is bounded so a long chain cannot eat the context
 _MAX_CHAIN_CONTEXT_CHARS = 8000
@@ -83,7 +85,7 @@ class AgentDraftService:
         )
         if validated["validation"]["errors"]:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={
                     "message": "draft failed validation",
                     "errors": validated["validation"]["errors"],
@@ -224,10 +226,9 @@ class AgentDraftService:
             )
         )
         steps = await self.session.scalars(
-            select(AttackStep)
-            .where(AttackStep.chain_id == chain.id)
-            .order_by(AttackStep.id)
+            select(AttackStep).where(AttackStep.chain_id == chain.id)
         )
+        steps = sort_steps(list(steps))
         lines = [
             f"Chain: {chain.chain_name}",
             f"Current phase: {current or 'unknown'}",

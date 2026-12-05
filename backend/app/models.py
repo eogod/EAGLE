@@ -156,12 +156,13 @@ class AttackStep(Base):
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
-    # TODO: add an explicit order column; imported steps cannot rely on insertion id.
     chain_id: Mapped[int] = mapped_column(
         ForeignKey("attack_chain.id", ondelete="CASCADE"),
     )
     # each step has a specific phase, which can differs from the current
     phase: Mapped[str] = mapped_column(String(64), nullable=False, unique=False)
+    # operator order inside a phase; NULL means never reordered and sorts last
+    position: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # TODO: add network_path so a step says which agent or tunnel carries its traffic.
     # real router: local | agent | custom | payload | getcallback | bash,
     # tool_name below is just a label like nmap, shell, impacket-wmiexec

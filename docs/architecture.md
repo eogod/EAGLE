@@ -1,6 +1,6 @@
 # EAGLE - Architecture
 
-EAGLE is a FastAPI application with a small React frontend, PostgreSQL for the durable
+EAGLE is a Litestar application with a small React frontend, PostgreSQL for the durable
 record, Valkey for hot task state, and Mythic C2 as the execution backend. Operator input
 becomes `AttackChain` rows, and those rows are replayed through Mythic agents or local
 bash. LLM suggestions become `ChainProposal` rows and touch a chain only after the
@@ -13,10 +13,10 @@ are in the [README](../README.md).
 
 | Layer | Stack |
 | --- | --- |
-| Backend | Python 3.14, FastAPI 0.162, Pydantic 2, SQLAlchemy 2.1 async + asyncpg, Alembic |
+| Backend | Python 3.14, Litestar 2.25, Pydantic 2, SQLAlchemy 2.1 async + asyncpg, Alembic |
 | Data | PostgreSQL 18 (durable), Valkey 8.1 via `redis-py` (Redis protocol, hot events only) |
 | Auth | PyJWT, bcrypt |
-| C2 | Mythic 0.3.0rc9 client and GraphQL API |
+| C2 | Mythic 0.3.0rc10 client and GraphQL API |
 | LLM | Ollama, OpenRouter / OpenAI-compatible endpoints, g4f pool |
 | Agent / tooling | MCP 2.3 server, MITRE ATT&CK JSON loaded at startup |
 | Frontend | React 19, Vite 8, React Router 7, Tailwind 4, assistant-ui, Phosphor icons |

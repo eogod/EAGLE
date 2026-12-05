@@ -126,6 +126,9 @@ export const useRunStep = () => {
               return
             }
             if (kind === 'build' && event.status) {
+              // build rows live in the payload stream shared by every step
+              // reusing that payload; only the payload-creating card owns them
+              if (!String(step.tool_name ?? '').startsWith('payload_')) return
               onUpdate?.(step, {
                 status: event.status === 'success' ? STEP_STATUS.SUCCESS : STEP_STATUS.RUNNING,
                 raw_log: event.status === 'success' ? cleanBytesOutput(event.raw_log ?? '') : '',

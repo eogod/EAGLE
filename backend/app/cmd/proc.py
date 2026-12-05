@@ -3,13 +3,13 @@ module for processing commands in the context of a chain,
 based on doc https://www.unifiedkillchain.com/assets/The-Unified-Kill-Chain.pdf
 """
 
-import hashlib
 import logging
-import time
+import secrets
 import uuid
 from dataclasses import dataclass
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 
 from app.cmd.c2_tool import MythicClient
 from app.core.config import PHASE_COMMANDS, UNSAFE_CMD
@@ -166,7 +166,9 @@ async def check_and_process_agent_cmd(
     output updates by events service, analysis by explicit endpoint"""
     tool_n = cb.tool_name  # already the plain mythic tool, prefix lives in db
     if cmd in UNSAFE_CMD:
-        raise HTTPException(400, "bro, this is unsafe command for sure")
+        raise HTTPException(
+            status_code=400, detail="bro, this is unsafe command for sure"
+        )
     try:
         # submit task to C2, ticket tracks live status
         ticket = await mythic_client.issue_task_async(
@@ -184,9 +186,7 @@ async def check_and_process_agent_cmd(
         )
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="The command was aborted by C2, the step/agent not saved,"
-            " but you can bypass this issue using agent commands"
-            " and shell scripts for long time tasks.",
+            detail=f"Mythic {tool_n} task for callback {cb.display_id} failed: {e}",
         ) from e
     # for reproducibility
     rhost, agent_os, agent_status = await mythic_client.get_os_by_display_id(
@@ -239,9 +239,8 @@ async def check_and_create_mpayload(
             400, detail="OS type not supported, try closest one like Linux"
         )
     # TODO set port/os by C2, get information about agents profile
-    file_name = tool_n + hashlib.md5(
-        str(time.time()).encode("utf-8"), usedforsecurity=False
-    )
+    # hex keeps the payload filename portable across filesystems
+    file_name = tool_n + secrets.token_hex(16)
     cmd = "create_payload"
     result = await mythic_client.create_payload(
         payload_type=tool_n,
@@ -282,7 +281,9 @@ async def check_and_process_local_cmd(
     submit on zero agent, formatting to AttackStep with ticket,
     output updates by events service, analysis by explicit endpoint"""
     if cmd in UNSAFE_CMD:
-        raise HTTPException(400, "bro, this is unsafe command for sure")
+        raise HTTPException(
+            status_code=400, detail="bro, this is unsafe command for sure"
+        )
     try:
         # submit command to C2, ticket tracks live status
         ticket = await mythic_client.issue_task_async("shell", cmd, display_id)
@@ -292,9 +293,7 @@ async def check_and_process_local_cmd(
         )
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="The command was aborted by C2, the step was not saved,"
-            " but you can bypass this issue using bash scripts"
-            " for long time tasks.",
+            detail=f"Mythic shell task for callback {display_id} failed: {e}",
         ) from e
     p_id, p_uuid = await mythic_client.get_payload_ids(display_id)
 
@@ -335,9 +334,9 @@ async def check_and_process_bash_cmd(
     try:
         result = await run_bash(cmd, chain_id=ctx.chain_id)
     except BashDisabled as e:
-        raise HTTPException(403, str(e)) from e
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except BashError as e:
-        raise HTTPException(400, str(e)) from e
+        raise HTTPException(status_code=400, detail=str(e)) from e
     status = "success" if result.exit_code == 0 else "fail"
     step = AttackStep(
         chain_id=ctx.chain_id,

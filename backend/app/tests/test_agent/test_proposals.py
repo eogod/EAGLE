@@ -4,8 +4,8 @@ import time
 import uuid
 
 import pytest
-from fastapi import HTTPException
 from httpx import AsyncClient
+from litestar.exceptions import HTTPException
 from sqlalchemy import select
 
 from app.models import (

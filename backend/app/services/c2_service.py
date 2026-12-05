@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,7 +163,9 @@ class CommandsC2ExecService:
         else:
             attack_step, llm_analysis, agent, mythic_task = result
         if not isinstance(attack_step, AttackStep):
-            raise HTTPException(400, "only processed steps can be approved")
+            raise HTTPException(
+                status_code=400, detail="only processed steps can be approved"
+            )
         self.session.add(attack_step)
         try:
             await self.session.commit()
@@ -221,7 +223,7 @@ class CommandsC2ExecService:
             select(AttackStep).where(AttackStep.id == step_id)
         )
         if step is None:
-            raise HTTPException(404, "step not found")
+            raise HTTPException(status_code=404, detail="step not found")
         rows = await self.session.execute(
             select(MythicTask).where(MythicTask.step_id == step_id)
         )
@@ -274,7 +276,7 @@ class CommandsC2ExecService:
         )
         step_row = step.scalars().first()
         if step_row is None or step_row.attack_chain.user_id != current_user.user_id:
-            raise HTTPException(404, "step not found")
+            raise HTTPException(status_code=404, detail="step not found")
         analysis = await analyze_command_output_with_llm(
             step_row.raw_log or "", step_row.command
         )

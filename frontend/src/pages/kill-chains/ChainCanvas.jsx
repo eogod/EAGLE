@@ -42,6 +42,7 @@ export const ChainCanvas = ({
   })
   const [stepsByPhase, setStepsByPhase] = useState({})
   const stepsRef = useRef(stepsByPhase)
+  const [draggedStep, setDraggedStep] = useState(null)
 
   // server state wins on load/refresh; local cards without a command stay on top
   const applyServerSteps = useCallback(
@@ -157,30 +158,8 @@ export const ChainCanvas = ({
     return null
   }, [])
 
-  const moveToEnd = useCallback((step) => {
-    let moved = false
-    for (const list of Object.values(stepsRef.current)) {
-      const idx = list.findIndex((s) => sameStep(s, step))
-      if (idx !== -1) {
-        moved = idx !== list.length - 1
-        break
-      }
-    }
-
-    setStepsByPhase((prev) => {
-      const next = {}
-      for (const [phaseId, list] of Object.entries(prev)) {
-        const idx = list.findIndex((s) => sameStep(s, step))
-        next[phaseId] =
-          idx === -1 ? list : [...list.slice(0, idx), ...list.slice(idx + 1), list[idx]]
-      }
-      return next
-    })
-    return moved
-  }, [])
-
   const persistPatch = useCallback(
-    async (stepId, patch, isEdit) => {
+    async (stepId, patch) => {
       if (!currentChain) return
 
       // read the freshest row: a run may promote the draft while a save is queued
@@ -193,16 +172,12 @@ export const ChainCanvas = ({
         } else {
           await stepApi.updateStep(step.id, patch)
         }
-        // only an edited command/tool changes the chain order; status and
-        // output patches must not move the card
-        if (isEdit && moveToEnd(step)) {
-          toast.info('Step moved to the end of its phase')
-        }
+        // a field edit must not move the card; order belongs to the operator
       } catch {
         toast.error('Could not save the step')
       }
     },
-    [currentChain, findStep, moveToEnd],
+    [currentChain, findStep],
   )
 
   const flushStep = useCallback(
@@ -212,7 +187,7 @@ export const ChainCanvas = ({
 
       clearTimeout(entry.timer)
       pendingSavesRef.current.delete(stepId)
-      await persistPatch(stepId, entry.patch, entry.isEdit)
+      await persistPatch(stepId, entry.patch)
     },
     [persistPatch],
   )
@@ -335,7 +310,7 @@ export const ChainCanvas = ({
 
       const hasText = Object.keys(apiPatch).some((field) => TEXT_FIELDS.has(field))
       if (!hasText) {
-        await persistPatch(merged.id, apiPatch, isEdit)
+        await persistPatch(merged.id, apiPatch)
         return
       }
 
@@ -344,12 +319,11 @@ export const ChainCanvas = ({
       const mergedPatch = { ...(pending?.patch ?? {}), ...apiPatch }
       const timer = setTimeout(() => {
         pendingSavesRef.current.delete(merged.id)
-        persistPatch(merged.id, mergedPatch, pending?.isEdit || isEdit)
+        persistPatch(merged.id, mergedPatch)
       }, SAVE_DEBOUNCE_MS)
       pendingSavesRef.current.set(merged.id, {
         patch: mergedPatch,
         timer,
-        isEdit: pending?.isEdit || isEdit,
       })
     },
     [findStep, createLocalDraft, persistPatch],
@@ -416,6 +390,70 @@ export const ChainCanvas = ({
       run(ready, phaseName, currentChain.chain_id, updateStep).catch(() => {})
     },
     [currentChain, flushStep, run, updateStep],
+  )
+
+  const moveStep = useCallback(
+    async (step, targetPhaseName, beforeId) => {
+      if (!currentChain || step.id == null) return
+      const targetPhase = UCKC_PHASES.find((p) => p.name === targetPhaseName)
+      const targetKey = targetPhase?.id ?? targetPhaseName
+
+      // a queued command edit must land before the row changes phase
+      await flushStep(step.id)
+
+      setStepsByPhase((prev) => {
+        const next = {}
+        for (const [phaseId, list] of Object.entries(prev)) {
+          next[phaseId] = list.filter((row) => !sameStep(row, step))
+        }
+        const list = next[targetKey] ?? []
+        const found = beforeId == null ? -1 : list.findIndex((row) => row.id === beforeId)
+        const index = found === -1 ? list.length : found
+        const moved = { ...step, phase: targetPhaseName }
+        next[targetKey] = [...list.slice(0, index), moved, ...list.slice(index)]
+        return next
+      })
+
+      if (targetPhase) {
+        setPhases((prev) =>
+          prev.some((p) => p.id === targetPhase.id)
+            ? prev
+            : [...prev, targetPhase].sort((a, b) => a.order - b.order),
+        )
+        setWidths((prev) =>
+          prev[targetPhase.id] != null ? prev : { ...prev, [targetPhase.id]: 420 },
+        )
+      }
+      setDraggedStep(null)
+
+      try {
+        await stepApi.moveStep(currentChain.chain_id, step.id, {
+          phase: targetPhaseName,
+          before_step_id: beforeId ?? null,
+        })
+      } catch {
+        toast.error('Could not move the step')
+        await reloadFromServer().catch(() => toast.error('Could not refresh the chain'))
+      }
+    },
+    [currentChain, flushStep, reloadFromServer],
+  )
+
+  const moveStepBy = useCallback(
+    (step, delta) => {
+      if (!currentChain || step.id == null) return
+      const phase = UCKC_PHASES.find((p) => p.name === step.phase)
+      const phaseId = phase?.id ?? step.phase
+      const list = stepsByPhase[phaseId] ?? []
+      const index = list.findIndex((row) => sameStep(row, step))
+      const target = index + delta
+      if (index === -1 || target < 0 || target >= list.length) return
+
+      const beforeId = delta < 0 ? list[target].id : (list[target + 1]?.id ?? null)
+      if (beforeId === step.id) return
+      moveStep(step, step.phase, beforeId).catch(() => {})
+    },
+    [currentChain, stepsByPhase, moveStep],
   )
 
   const addStep = useCallback(
@@ -499,15 +537,42 @@ export const ChainCanvas = ({
   }
   // Backend don't know about phases, it know current phase for step,
   // so if phase without runned steps, then should be store on frontend side for now
-  const removePhase = useCallback((phaseId) => {
-    if (!window.confirm('Remove this phase?')) return
+  const removePhase = useCallback(
+    async (phaseId) => {
+      const phaseSteps = stepsByPhase[phaseId] ?? []
+      const removedIndex = phases.findIndex((p) => p.id === phaseId)
+      if (phaseSteps.some((step) => step.status === 'submitted' || step.status === 'running')) {
+        toast.error('Stop the phase before removing it')
+        return
+      }
+      if (!window.confirm(`Remove this phase and delete its ${phaseSteps.length} step(s)?`)) return
 
-    setPhases((prev) => prev.filter((p) => p.id !== phaseId))
-    setStepsByPhase((prev) => {
-      const { [phaseId]: _, ...rest } = prev
-      return rest
-    })
-  }, [])
+      const removed = phases[removedIndex]
+      // the server keeps steps by phase name, so hiding the column would
+      // still leave its rows for the next run-chain
+      for (const step of phaseSteps) {
+        await deleteStep(step)
+      }
+
+      setPhases((prev) => prev.filter((p) => p.id !== phaseId))
+      setStepsByPhase((prev) => {
+        const { [phaseId]: _, ...rest } = prev
+        return rest
+      })
+
+      const nextPhase = phases[removedIndex + 1] ?? phases[removedIndex - 1]
+      if (currentChain && removed?.name === currentChain.current_phase_name && nextPhase) {
+        // the chain still points at the removed phase, so the next agent
+        // registration would create a step for a column nobody can see
+        try {
+          await onSetPhase(nextPhase.name)
+        } catch {
+          toast.error('Could not update the chain phase')
+        }
+      }
+    },
+    [phases, stepsByPhase, deleteStep, currentChain, onSetPhase],
+  )
 
   const insertPhaseAfter = useCallback((afterId, newPhaseId) => {
     const newPhase = UCKC_PHASES.find((p) => p.id === newPhaseId)
@@ -585,6 +650,11 @@ export const ChainCanvas = ({
             onAddStep={() => addStep(phase.id, phase.name)}
             onUpdateStep={updateStep}
             onDeleteStep={deleteStep}
+            onMoveStep={moveStep}
+            onMoveBy={moveStepBy}
+            onReorderStart={setDraggedStep}
+            onReorderEnd={() => setDraggedStep(null)}
+            draggedStep={draggedStep}
             onRunStep={(step) => runSingleStep(step, phase.name)}
             onCopyStep={copyStep}
             onRunPhase={async () => {

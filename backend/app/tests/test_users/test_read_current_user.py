@@ -3,8 +3,8 @@ Module for test get data about current user scenarios
 """
 
 import pytest
-from fastapi import status
 from httpx import AsyncClient
+from litestar import status_codes as status
 
 from app.main import app
 from app.tests.conftest import (
@@ -19,7 +19,7 @@ async def test_read_current_user_response(
     client: AsyncClient, default_user_headers: dict[str, str]
 ) -> None:
     response = await client.get(
-        app.url_path_for("read_current_user"),
+        app.route_reverse("read_current_user"),
         headers=default_user_headers,
     )
 

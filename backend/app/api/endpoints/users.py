@@ -1,57 +1,63 @@
 """Module for interactions with the user's account"""
 
-from fastapi import APIRouter, Depends, status
-from sqlalchemy import delete
+from litestar import delete, get, post
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.params import JSONBody
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api import deps
 from app.core.security.password import get_password_hash
 from app.models import RefreshToken, User
 from app.schemas.requests import UserUpdatePasswordRequest
 from app.schemas.responses import UserResponse
 from app.services.auth_sessions import revoke_all_sessions
 
-router = APIRouter()
 
-
-@router.get("/me", response_model=UserResponse, description="Get current user")
-async def read_current_user(
-    current_user: User = Depends(deps.get_current_user),
-) -> User:
+@get("/me", name="read_current_user", description="Get current user")
+async def read_current_user(user: NamedDependency[User]) -> UserResponse:
     """get information about user by jwt"""
-    return current_user
+    return UserResponse.model_validate(user)
 
 
-@router.delete(
+@delete(
     "/me",
+    name="delete_current_user",
     status_code=status.HTTP_204_NO_CONTENT,
     description="Delete current user",
 )
 async def delete_current_user(
-    current_user: User = Depends(deps.get_current_user),
-    session: AsyncSession = Depends(deps.get_session),
+    user: NamedDependency[User], session: NamedDependency[AsyncSession]
 ) -> None:
     """delete user by id"""
-    query = delete(User).where(User.user_id == current_user.user_id)
+    query = sql_delete(User).where(User.user_id == user.user_id)
     await session.execute(query)
     await session.commit()
 
 
-@router.post(
+@post(
     "/reset-password",
+    name="reset_current_user_password",
     status_code=status.HTTP_204_NO_CONTENT,
     description="Update current user password",
 )
 async def reset_current_user_password(
-    user_update_password: UserUpdatePasswordRequest,
-    session: AsyncSession = Depends(deps.get_session),
-    current_user: User = Depends(deps.get_current_user),
+    data: JSONBody[UserUpdatePasswordRequest],
+    user: NamedDependency[User],
+    session: NamedDependency[AsyncSession],
 ) -> None:
     """a password change burns every issued access, not only refresh rows"""
-    current_user.hashed_password = get_password_hash(user_update_password.password)
-    session.add(current_user)
-    await revoke_all_sessions(session, current_user.user_id)
+    user.hashed_password = get_password_hash(data.password)
+    session.add(user)
+    await revoke_all_sessions(session, user.user_id)
     await session.execute(
-        delete(RefreshToken).where(RefreshToken.user_id == current_user.user_id)
+        sql_delete(RefreshToken).where(RefreshToken.user_id == user.user_id)
     )
     await session.commit()
+
+
+route_handlers = [
+    read_current_user,
+    delete_current_user,
+    reset_current_user_password,
+]

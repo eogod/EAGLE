@@ -16,6 +16,17 @@ class RefreshTokenRequest(BaseRequest):
     refresh_token: str
 
 
+class OAuth2PasswordRequestForm(BaseRequest):
+    """OAuth2 password grant fields; Swagger sends these url-encoded."""
+
+    username: str
+    password: str
+    grant_type: str | None = None
+    scope: str = ""
+    client_id: str | None = None
+    client_secret: str | None = None
+
+
 class UserUpdatePasswordRequest(BaseRequest):
     password: str
 
@@ -47,6 +58,15 @@ class DraftStepCreate(BaseRequest):
     tool_name: str = Field(default="shell", max_length=64)
     command: str = Field(min_length=1, max_length=4000)
     delay_before_secs: int = 0
+
+
+class MoveStepRequest(BaseRequest):
+    """drop target for a dragged step; null before_step_id means append"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phase: str = Field(min_length=1, max_length=64)
+    before_step_id: int | None = None
 
 
 class RunStepRequest(BaseRequest):

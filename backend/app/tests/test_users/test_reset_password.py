@@ -3,8 +3,8 @@ Module for test reset password scenarios
 """
 
 import pytest
-from fastapi import status
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +22,7 @@ async def test_reset_current_user_password_is_changed_in_db(
     session: AsyncSession,
 ) -> None:
     response = await client.post(
-        app.url_path_for("reset_current_user_password"),
+        app.route_reverse("reset_current_user_password"),
         headers=default_user_headers,
         json={"password": "test_pwd"},
     )

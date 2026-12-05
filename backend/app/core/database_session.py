@@ -37,3 +37,21 @@ _ASYNC_SESSIONMAKER = async_sessionmaker(_ASYNC_ENGINE, expire_on_commit=False)
 def get_async_session() -> AsyncSession:  # pragma: no cover
     """get session from pool from AsyncEngine"""
     return _ASYNC_SESSIONMAKER()
+
+
+class DatabaseSessionMiddleware:
+    """one session per request, kept open until the response stream ends"""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket") or not scope.get(
+            "path", ""
+        ).startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        async with get_async_session() as session:
+            scope.setdefault("state", {})["db_session"] = session
+            await self.app(scope, receive, send)

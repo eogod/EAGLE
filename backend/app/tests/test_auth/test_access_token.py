@@ -3,9 +3,9 @@ Module for test jwt access token scenarios, their correct http response
 """
 
 import pytest
-from fastapi import status
 from freezegun import freeze_time
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import HTTPException
+from litestar.exceptions import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,7 @@ from app.models import (
     User,
 )
 from app.services.agent_scope import owned_chain, owned_session
+from app.services.step_order import sort_steps
 from app.services.step_runner import StepRunner
 
 PROPOSAL_TTL_SECS = 30 * 60
@@ -317,11 +318,11 @@ class ChainProposalService:
             )
         )
         rows = await self.session.scalars(
-            select(AttackStep)
-            .where(AttackStep.chain_id == chain.id, AttackStep.is_draft.is_(False))
-            .order_by(AttackStep.id)
+            select(AttackStep).where(
+                AttackStep.chain_id == chain.id, AttackStep.is_draft.is_(False)
+            )
         )
-        steps = [self._snapshot_step(row) for row in rows]
+        steps = [self._snapshot_step(row) for row in sort_steps(list(rows))]
         snapshots = {step.id: step for step in steps}
         fingerprint = chain_fingerprint(chain.id, phase or "", steps)
         context = PlanContext(

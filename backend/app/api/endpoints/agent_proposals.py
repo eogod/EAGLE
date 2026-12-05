@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Annotated
+from litestar import Request, get, post
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.exceptions import HTTPException
+from litestar.params import FromPath, FromQuery, JSONBody
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-
-from app.api import deps
 from app.models import ChainProposal, User
 from app.schemas.agent import (
     AgentProposalOut,
@@ -20,29 +20,9 @@ from app.services.chain_proposal_service import ChainProposalService
 from app.services.chain_service import ChainService
 from app.services.step_runner import make_step_runner
 
-router = APIRouter()
 
-UserDep = Annotated[User, Depends(deps.get_current_user)]
-ServiceDep = Annotated[ChainProposalService, Depends(deps.get_chain_proposal_service)]
-
-
-@dataclass(frozen=True)
-class ExecDeps:
-    request: Request
-    user: User
-    service: ChainProposalService
-
-
-def get_exec_deps(
-    request: Request,
-    user: UserDep,
-    service: ServiceDep,
-) -> ExecDeps:
-    return ExecDeps(request=request, user=user, service=service)
-
-
-def _out(service: ChainProposalService, proposal: ChainProposal) -> AgentProposalOut:
-    return AgentProposalOut(**service.preview(proposal))
+def _out(proposals: ChainProposalService, proposal: ChainProposal) -> AgentProposalOut:
+    return AgentProposalOut(**proposals.preview(proposal))
 
 
 def _in_session(proposal: ChainProposal, session_id: int) -> None:
@@ -50,110 +30,121 @@ def _in_session(proposal: ChainProposal, session_id: int) -> None:
         raise HTTPException(status_code=404, detail="proposal not found")
 
 
-@router.get(
-    "/sessions/{session_id}/proposals",
-    response_model=list[AgentProposalOut],
+@get(
+    "/sessions/{session_id:int}/proposals",
+    status_code=status.HTTP_200_OK,
 )
 async def list_proposals(
-    session_id: int,
-    user: UserDep,
-    service: ServiceDep,
-    status: str = Query(default="proposed,approved"),
+    session_id: FromPath[int],
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
+    status: FromQuery[str] = "proposed,approved",
 ) -> list[AgentProposalOut]:
     names = tuple(item.strip() for item in status.split(",") if item.strip())
-    rows = await service.list_for_session(session_id, user, names or ("proposed",))
-    return [_out(service, row) for row in rows]
+    rows = await proposals.list_for_session(session_id, user, names or ("proposed",))
+    return [_out(proposals, row) for row in rows]
 
 
-@router.get(
-    "/sessions/{session_id}/proposals/{public_id}",
-    response_model=AgentProposalOut,
+@get(
+    "/sessions/{session_id:int}/proposals/{public_id:str}",
+    status_code=status.HTTP_200_OK,
 )
 async def get_proposal(
-    session_id: int,
-    public_id: str,
-    user: UserDep,
-    service: ServiceDep,
+    session_id: FromPath[int],
+    public_id: FromPath[str],
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
 ) -> AgentProposalOut:
-    proposal = await service.get(public_id, user)
+    proposal = await proposals.get(public_id, user)
     _in_session(proposal, session_id)
-    return _out(service, proposal)
+    return _out(proposals, proposal)
 
 
-@router.post(
-    "/sessions/{session_id}/proposals/{public_id}/approve",
-    response_model=AgentProposalOut,
+@post(
+    "/sessions/{session_id:int}/proposals/{public_id:str}/approve",
+    status_code=status.HTTP_200_OK,
 )
 async def approve_proposal(
-    session_id: int,
-    public_id: str,
-    body: ProposalApproveIn,
-    user: UserDep,
-    service: ServiceDep,
+    session_id: FromPath[int],
+    public_id: FromPath[str],
+    data: JSONBody[ProposalApproveIn],
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
 ) -> AgentProposalOut:
-    _in_session(await service.get(public_id, user), session_id)
-    proposal = await service.approve(
-        public_id, user, acknowledge_dangerous=body.acknowledge_dangerous
+    _in_session(await proposals.get(public_id, user), session_id)
+    proposal = await proposals.approve(
+        public_id, user, acknowledge_dangerous=data.acknowledge_dangerous
     )
-    return _out(service, proposal)
+    return _out(proposals, proposal)
 
 
-@router.post(
-    "/sessions/{session_id}/proposals/{public_id}/apply",
-    response_model=AgentProposalOut,
+@post(
+    "/sessions/{session_id:int}/proposals/{public_id:str}/apply",
+    status_code=status.HTTP_200_OK,
 )
 async def apply_proposal(
-    session_id: int,
-    public_id: str,
-    body: ProposalApplyIn,
-    user: UserDep,
-    service: ServiceDep,
+    session_id: FromPath[int],
+    public_id: FromPath[str],
+    data: JSONBody[ProposalApplyIn],
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
 ) -> AgentProposalOut:
-    _in_session(await service.get(public_id, user), session_id)
-    proposal = await service.apply(
-        public_id, user, acknowledge_dangerous=body.acknowledge_dangerous
+    _in_session(await proposals.get(public_id, user), session_id)
+    proposal = await proposals.apply(
+        public_id, user, acknowledge_dangerous=data.acknowledge_dangerous
     )
-    return _out(service, proposal)
+    return _out(proposals, proposal)
 
 
-@router.post(
-    "/sessions/{session_id}/proposals/{public_id}/reject",
-    response_model=AgentProposalOut,
+@post(
+    "/sessions/{session_id:int}/proposals/{public_id:str}/reject",
+    status_code=status.HTTP_200_OK,
 )
 async def reject_proposal(
-    session_id: int,
-    public_id: str,
-    body: ProposalRejectIn,
-    user: UserDep,
-    service: ServiceDep,
+    session_id: FromPath[int],
+    public_id: FromPath[str],
+    data: JSONBody[ProposalRejectIn],
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
 ) -> AgentProposalOut:
-    _in_session(await service.get(public_id, user), session_id)
-    proposal = await service.reject(public_id, user, reason=body.reason)
-    return _out(service, proposal)
+    _in_session(await proposals.get(public_id, user), session_id)
+    proposal = await proposals.reject(public_id, user, reason=data.reason)
+    return _out(proposals, proposal)
 
 
-@router.post(
-    "/sessions/{session_id}/proposals/{public_id}/execute",
-    response_model=AgentProposalOut,
+@post(
+    "/sessions/{session_id:int}/proposals/{public_id:str}/execute",
+    status_code=status.HTTP_200_OK,
 )
-async def execute_proposal(
-    session_id: int,
-    public_id: str,
-    body: ProposalExecuteIn,
-    ctx: ExecDeps = Depends(get_exec_deps),
+async def execute_proposal(  # noqa: PLR0913, PLR0917
+    session_id: FromPath[int],
+    public_id: FromPath[str],
+    data: JSONBody[ProposalExecuteIn],
+    request: Request,
+    user: NamedDependency[User],
+    proposals: NamedDependency[ChainProposalService],
+    chain_service: NamedDependency[ChainService],
 ) -> AgentProposalOut:
-    proposal = await ctx.service.get(public_id, ctx.user)
+    proposal = await proposals.get(public_id, user)
     _in_session(proposal, session_id)
-    chain = await ChainService(ctx.service.session).owned_chain(
-        proposal.chain_id, ctx.user
-    )
-    events = getattr(ctx.request.app.state, "events_service", None)
-    mythic = getattr(ctx.request.app.state, "mythic_client", None)
-    runner = make_step_runner(ctx.service.session, chain, ctx.user, events, mythic)
-    result = await ctx.service.execute(
+    chain = await chain_service.owned_chain(proposal.chain_id, user)
+    events = getattr(request.app.state, "events_service", None)
+    mythic = getattr(request.app.state, "mythic_client", None)
+    runner = make_step_runner(proposals.session, chain, user, events, mythic)
+    result = await proposals.execute(
         public_id,
-        ctx.user,
+        user,
         runner,
-        acknowledge_dangerous=body.acknowledge_dangerous,
+        acknowledge_dangerous=data.acknowledge_dangerous,
     )
-    return _out(ctx.service, result)
+    return _out(proposals, result)
+
+
+route_handlers = [
+    list_proposals,
+    get_proposal,
+    approve_proposal,
+    apply_proposal,
+    reject_proposal,
+    execute_proposal,
+]

@@ -14,7 +14,7 @@ infrastructure.
 
 Commands that are executed locally are executed for the first stages of the chain only through zero agent.
 
-The project is developed using `FastAPI` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), based on [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main) 
+The project is developed using `Litestar` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), based on [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
 
 ## Requirements
 
@@ -22,6 +22,8 @@ So far, this has been tested on latest `Kali Linux` and `Parrot OS`. Debian, if 
 ). The latest `Astra Linux` (Debian 10-12 with MAC policy) have the same problem, but for some reason install_docker_kali.sh works for the mythic, and it even considers the mythic and EAGLE containers secure. EAGLE itself can also work if mythic is on a remote host, zero agent is on another, and postgres is not in the container. On Windows, it is easiest to run it via `WSL2` on Ubuntu or Kali.
 
 The main requirement is `python3.14` and above.
+
+The C2 side must be [`Mythic v4`](https://github.com/its-a-feature/Mythic/tree/Mythic-v4.0.0): EAGLE uses the v4 transport and builds [v4 agents](https://github.com/MythicAgents/Apollo/tree/Mythic-v4.0.0).
 
 If you decide not to deploy using Docker, you should use `PostgreSQL 18`.
 
@@ -109,7 +111,7 @@ docker compose up -d
 # poetry run executes inside the project venv
 poetry run alembic upgrade head
 ```
-Run backend FastAPI
+Run backend Litestar
 ```bash
 # not secure but for tests
 poetry run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000

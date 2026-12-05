@@ -15,7 +15,7 @@
 
 На первых стадиях локальные команды идут через нулевой агент.
 
-Проект разработан на `FastAPI` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), за основу взят [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
+Проект разработан на `Litestar` + `PostgreSQL` (`SQLAlchemy 2.0` + `alembic`), за основу взят [Minimal async FastAPI + PostgreSQL template](https://github.com/rafsaf/minimal-fastapi-postgres-template/tree/main)
 
 ## Требования
 
@@ -28,6 +28,8 @@ mythic на удалённом хосте, нулевой агент на дру
 проще всего запускать через `WSL2` на Ubuntu или Kali.
 
 Требуется `python3.14` или новее.
+
+Со стороны C2 нужен [`Mythic v4`](https://github.com/its-a-feature/Mythic/tree/Mythic-v4.0.0): EAGLE использует транспорт v4 и собирает [агентов v4](https://github.com/MythicAgents/Apollo/tree/Mythic-v4.0.0).
 
 Если вы решите не разворачивать через Docker, используйте `PostgreSQL 18`.
 
@@ -126,7 +128,7 @@ docker compose up -d
 # poetry run выполняет команду в venv проекта
 poetry run alembic upgrade head
 ```
-Запуск backend FastAPI
+Запуск backend Litestar
 ```bash
 # небезопасно, только для тестов
 poetry run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000

@@ -2,13 +2,13 @@
 Module for test authorization jwt token scenarios
 """
 
-from collections.abc import Iterator
+import re
 
 import pytest
 import pytest_asyncio
-from fastapi import status
 from freezegun import freeze_time
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,36 +30,32 @@ _SKIP_PREFIXES = (
 _ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
-def _effective_routes(routes) -> Iterator[object]:
-    """routes come back as _IncludedRouter in fastapi 0.162,
-    so api_router.routes no longer yields APIRoute directly"""
-    for route in routes:
-        included = getattr(route, "effective_candidates", None)
-        if included is not None:
-            yield from _effective_routes(included())
-        elif getattr(route, "methods", None) or getattr(route, "routes", None):
-            yield route
+def _request_path(path: str) -> str:
+    """turn litestar's typed parameters into a value the router accepts"""
+    path = re.sub(r"\{(\w+):int\}", "1", path)
+    path = re.sub(r"\{(\w+):str\}", "x", path)
+    return re.sub(r"\{(\w+):path\}", "x", path)
 
 
 def _protected_method_paths() -> list[tuple[str, str]]:
     """(method, path) of every auth-protected api route"""
     pairs: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for route in _effective_routes(app.routes):
+    for route in app.routes:
         path = getattr(route, "path", "")
         methods = getattr(route, "methods", None) or set()
         if not path.startswith("/api/") or path.startswith(_SKIP_PREFIXES):
             continue
         for method in sorted(methods & _ALLOWED_METHODS):
-            pair = (method, path)
+            pair = (method, _request_path(path))
             if pair not in seen:
                 seen.add(pair)
                 pairs.append(pair)
     return pairs
 
 
-# walk must not miss everything, fails loud if fastapi changes shape again
-assert _protected_method_paths(), "effective route walk found no api routes"
+# walk must not miss everything, fails loud if the app shape changes
+assert _protected_method_paths(), "route walk found no api routes"
 
 
 @pytest_asyncio.fixture(autouse=True, scope="module")

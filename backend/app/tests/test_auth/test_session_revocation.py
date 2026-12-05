@@ -4,8 +4,8 @@ import time
 
 import jwt as pyjwt
 import pytest
-from fastapi import status
 from httpx import AsyncClient
+from litestar import status_codes as status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ NEW_PASSWORD = "geralt-after-reset"
 
 def _me(client: AsyncClient, access_token: str):
     return client.get(
-        app.url_path_for("read_current_user"),
+        app.route_reverse("read_current_user"),
         headers={"Authorization": f"Bearer {access_token}"},
     )
 
@@ -48,7 +48,7 @@ async def test_logout_kills_the_access_token_issued_by_that_session(
     tokens = (await login(client, default_user.email, default_user_password)).json()
     assert (await _me(client, tokens["access_token"])).status_code == status.HTTP_200_OK
 
-    logout = await client.post(app.url_path_for("logout"))
+    logout = await client.post(app.route_reverse("logout"))
 
     assert logout.status_code == status.HTTP_204_NO_CONTENT
     # the JWT itself is still valid and unexpired, only its session is gone
@@ -65,7 +65,7 @@ async def test_reset_password_kills_old_access_and_new_login_works(
     old_access = tokens["access_token"]
 
     reset = await client.post(
-        app.url_path_for("reset_current_user_password"),
+        app.route_reverse("reset_current_user_password"),
         json={"password": NEW_PASSWORD},
         headers={"Authorization": f"Bearer {old_access}"},
     )

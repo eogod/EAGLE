@@ -10,7 +10,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,7 +41,7 @@ class AgentDocumentService:
         limit = MAX_DOCUMENT_MB * 1024 * 1024
         if len(data) > limit:
             raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 detail=f"document is larger than {MAX_DOCUMENT_MB} MB",
             )
 
@@ -49,7 +50,7 @@ class AgentDocumentService:
             parsed = parse_bytes(safe_name, data, max_chars=MAX_DOCUMENT_CHARS)
         except DocumentError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
             ) from exc
 
         row = AgentDocument(

@@ -5,6 +5,8 @@ import { chainApi } from '../entities/chainApi'
 import { api } from '../shared/api/axios'
 import { useMinify } from '../context/useMinify.js'
 
+const MYTHIC_POLL_MS = 15000
+
 const QuietButton = ({ children, className = '', ...props }) => (
   <button
     type="button"
@@ -28,6 +30,7 @@ export const NavBar = ({
 }) => {
   const [chainsOpen, setChainsOpen] = useState(false)
   const [username, setUsername] = useState(null)
+  const [mythic, setMythic] = useState(null)
   const { minified, toggle } = useMinify()
 
   useEffect(() => {
@@ -43,6 +46,30 @@ export const NavBar = ({
     loadUser()
   }, [])
 
+  useEffect(() => {
+    let alive = true
+    // TODO: the backend reports its boot-time login, so cover the reconnect
+    // case once /mythic-status probes the client instead of a stored flag
+    const loadMythic = async () => {
+      try {
+        const data = await chainApi.getMythicStatus()
+        if (alive) {
+          setMythic({ connected: !!data.connected, server: data.server })
+        }
+      } catch {
+        // the backend being unreachable says nothing about Mythic itself
+        if (alive) setMythic(null)
+      }
+    }
+
+    loadMythic()
+    const id = setInterval(loadMythic, MYTHIC_POLL_MS)
+    return () => {
+      alive = false
+      clearInterval(id)
+    }
+  }, [])
+
   const handleLogout = async () => {
     // cookie session: revoke refresh server side, cookies die with the response
     try {
@@ -53,6 +80,13 @@ export const NavBar = ({
 
     window.location.href = '/login'
   }
+
+  const mythicLabel = mythic ? (mythic.connected ? 'online' : 'offline') : 'unknown'
+  const mythicTitle = mythic
+    ? mythic.connected
+      ? `Mythic C2 connected (${mythic.server})`
+      : `Mythic C2 unreachable (${mythic.server}); restart the backend after it returns`
+    : 'Mythic status unavailable'
 
   return (
     <nav className="sticky top-0 z-[100] flex items-center gap-3 border-b border-subtle bg-nav px-4 py-2">
@@ -84,6 +118,26 @@ export const NavBar = ({
           />
         )}
       </div>
+
+      <span
+        role="status"
+        aria-live="polite"
+        title={mythicTitle}
+        className={`flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10px] uppercase tracking-wide ${
+          mythic?.connected
+            ? 'border-subtle text-muted'
+            : mythic
+              ? 'border-danger/40 text-danger'
+              : 'border-subtle text-muted'
+        }`}
+      >
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            mythic?.connected ? 'bg-success' : mythic ? 'bg-danger' : 'bg-muted'
+          }`}
+        />
+        Mythic {mythicLabel}
+      </span>
 
       <div className="ml-auto flex items-center gap-1">
         <QuietButton onClick={onRunChain} disabled={!currentChain}>

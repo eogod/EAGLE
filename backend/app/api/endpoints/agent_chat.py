@@ -10,10 +10,14 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from litestar import Request, get, post
+from litestar import status_codes as status
+from litestar.di import NamedDependency
+from litestar.exceptions import HTTPException
+from litestar.params import FromPath, JSONBody
+from litestar.response import Stream
 
 from app.agent.pipeline import (
     AnalysisRequest,
@@ -23,7 +27,6 @@ from app.agent.pipeline import (
     answer_question,
     edit_chain,
 )
-from app.api import deps
 from app.api.deps import AgentRunController
 from app.core.config import (
     AGENT_DEFAULT_PROVIDER,
@@ -44,17 +47,6 @@ from app.services.ttp_info_service import UKC_PHASE_DESCRIPTIONS
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
-
-ChatDep = Annotated[AgentChatService, Depends(deps.get_agent_chat_service)]
-DocumentDep = Annotated[AgentDocumentService, Depends(deps.get_agent_document_service)]
-DraftDep = Annotated[AgentDraftService, Depends(deps.get_agent_draft_service)]
-ProposalDep = Annotated[ChainProposalService, Depends(deps.get_chain_proposal_service)]
-UserDep = Annotated[User, Depends(deps.get_current_user)]
-AgentRunControllerDep = Annotated[
-    AgentRunController, Depends(deps.get_agent_run_controller)
-]
-
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -62,12 +54,9 @@ _SSE_HEADERS = {
 }
 
 
-def get_agent_provider(chat: ChatDep) -> ChatStreamProvider:
+def get_agent_provider(chat: NamedDependency[AgentChatService]) -> ChatStreamProvider:
     """overridable in tests; a missing provider raises 503 in AgentChatService"""
     return chat.get_provider()
-
-
-ProviderDep = Annotated[ChatStreamProvider, Depends(get_agent_provider)]
 
 
 def _sse(event: str, data: dict[str, Any], seq: int) -> str:
@@ -142,7 +131,7 @@ async def _event_stream(
     task: asyncio.Task,
     start_frame: str,
     run_id: int,
-    controller: AgentRunController,
+    agent_run_controller: AgentRunController,
 ) -> AsyncIterator[str]:
     """SSE frames for one run; a disconnected client cancels the worker."""
     seq = 0
@@ -156,7 +145,7 @@ async def _event_stream(
             yield _sse(item[0], item[1], seq)
     finally:
         if not task.done():
-            controller.cancel(run_id)
+            agent_run_controller.cancel(run_id)
             task.cancel()
             try:
                 await task
@@ -247,32 +236,32 @@ async def _run_mode(ctx: ModeContext) -> str:
     return "completed"
 
 
-@router.post("/sessions/{session_id}/messages")
-async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
-    session_id: int,
-    payload: AgentMessageIn,
-    user: UserDep,
-    chat: ChatDep,
-    documents: DocumentDep,
-    drafts: DraftDep,
-    proposals: ProposalDep,
-    provider: ProviderDep,
-    http_request: Request,
-    controller: AgentRunControllerDep,
-) -> StreamingResponse:
+@post("/sessions/{session_id:int}/messages", status_code=status.HTTP_200_OK)
+async def post_message(  # noqa: PLR0913, PLR0917 - request dependencies
+    session_id: FromPath[int],
+    data: JSONBody[AgentMessageIn],
+    user: NamedDependency[User],
+    chat: NamedDependency[AgentChatService],
+    documents: NamedDependency[AgentDocumentService],
+    drafts: NamedDependency[AgentDraftService],
+    proposals: NamedDependency[ChainProposalService],
+    provider: NamedDependency[ChatStreamProvider],
+    request: Request,
+    agent_run_controller: NamedDependency[AgentRunController],
+) -> Stream:
     session_row = await chat.get_session(session_id, user)
     document, pages = await _load_session_document(
-        documents, session_id, user, payload.document_id
+        documents, session_id, user, data.document_id
     )
 
     # per-request provider/model override from the picker
-    if payload.provider or payload.model:
-        provider = chat.get_provider(provider=payload.provider, model=payload.model)
+    if data.provider or data.model:
+        provider = chat.get_provider(provider=data.provider, model=data.model)
 
-    user_message = await chat.add_user_message(session_id, payload.content)
+    user_message = await chat.add_user_message(session_id, data.content)
     run = await chat.create_run(session_id, document.id if document else None)
     await chat.attach_message_to_run(user_message.id, run.id)
-    cancel_event = controller.start(run.id)
+    cancel_event = agent_run_controller.start(run.id)
 
     parts: list[dict[str, Any]] = []
     queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
@@ -285,7 +274,7 @@ async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
         terminal = "failed"
         error: str | None = None
         try:
-            request = AnalysisRequest(
+            analysis_request = AnalysisRequest(
                 filename=document.filename if document else "operator brief",
                 pages=pages,
                 provider=provider,
@@ -295,15 +284,15 @@ async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
                 chunk_chars=CHUNK_CHARS,
                 max_chunks=MAX_CHUNKS,
                 draft_name=(document.filename if document else "Operator brief"),
-                mode=payload.mode,
-                brief=payload.content,
+                mode=data.mode,
+                brief=data.content,
                 chain_context=await drafts.chain_context(session_row, user),
                 research=get_settings().webtools.enabled,
             )
             terminal = await _run_mode(
                 ModeContext(
-                    request=request,
-                    payload=payload,
+                    request=analysis_request,
+                    payload=data,
                     session_row=session_row,
                     user=user,
                     chat=chat,
@@ -328,7 +317,7 @@ async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
             message = await chat.save_assistant_message(
                 session_id, run.id, parts or [{"type": "text", "text": ""}]
             )
-            controller.finish(run.id)
+            agent_run_controller.finish(run.id)
             await queue.put(
                 (
                     "run.completed" if terminal == "completed" else f"run.{terminal}",
@@ -348,14 +337,14 @@ async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
         {
             "run_id": run.id,
             "session_id": session_id,
-            "mode": payload.mode,
+            "mode": data.mode,
             "provider": getattr(provider, "name", ""),
             "model": getattr(provider, "model", ""),
         },
         0,
     )
 
-    inner = _event_stream(queue, task, started, run.id, controller)
+    inner = _event_stream(queue, task, started, run.id, agent_run_controller)
     revoked = _sse(
         "auth.revoked",
         {"run_id": run.id, "session_id": session_id},
@@ -364,22 +353,25 @@ async def post_message(  # noqa: PLR0913, PLR0917 - FastAPI dependency signature
     guarded = guarded_stream(
         inner,
         StreamGuard(
-            session_id=http_request.state.auth_session_id,
-            user_id=http_request.state.auth_user_id,
+            session_id=request.state.auth_session_id,
+            user_id=request.state.auth_user_id,
             interval=get_settings().security.stream_auth_recheck_secs,
             terminal=revoked,
-            on_revoke=lambda: controller.cancel(run.id),
+            on_revoke=lambda: agent_run_controller.cancel(run.id),
         ),
     )
-    return StreamingResponse(
+    return Stream(
         guarded,
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
+        status_code=status.HTTP_200_OK,
     )
 
 
-@router.get("/providers")
-async def list_providers(user: UserDep, chat: ChatDep) -> dict[str, Any]:
+@get("/providers", status_code=status.HTTP_200_OK)
+async def list_providers(
+    user: NamedDependency[User], chat: NamedDependency[AgentChatService]
+) -> dict[str, Any]:
     """what the operator actually has: ollama tags, openrouter catalog, g4f pool."""
     found = await chat.list_providers()
     cfg = get_settings().llmservice
@@ -406,15 +398,15 @@ async def list_providers(user: UserDep, chat: ChatDep) -> dict[str, Any]:
     }
 
 
-@router.post("/runs/{run_id}/cancel")
+@post("/runs/{run_id:int}/cancel", status_code=status.HTTP_200_OK)
 async def cancel_run(
-    run_id: int,
-    user: UserDep,
-    chat: ChatDep,
-    controller: AgentRunControllerDep,
+    run_id: FromPath[int],
+    user: NamedDependency[User],
+    chat: NamedDependency[AgentChatService],
+    agent_run_controller: NamedDependency[AgentRunController],
 ) -> dict[str, Any]:
     run = await chat.get_run(run_id, user)
-    requested = controller.cancel(run_id)
+    requested = agent_run_controller.cancel(run_id)
     if not requested:
         # the stream may already be gone; mark the row so a retry is not left hanging
         await chat.request_cancel(run.id)
@@ -444,3 +436,10 @@ async def _load_session_document(
         )
 
     return document, documents.load_pages(document)
+
+
+route_handlers = [
+    post_message,
+    list_providers,
+    cancel_run,
+]

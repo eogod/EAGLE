@@ -86,5 +86,8 @@ export const chainApi = {
     return { steps, errors }
   },
 
+  // backend owns the single Mythic connection attempt, this only reads its state
+  getMythicStatus: () => api.get(`${BASE}/mythic-status`).then((res) => res.data),
+
   getCurrentUser: () => api.get('/users/me').then((res) => res.data),
 }

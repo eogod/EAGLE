@@ -22,7 +22,7 @@ from app.core import database_session
 from app.core.config import get_settings
 from app.core.security.jwt import create_jwt_token
 from app.core.security.password import get_password_hash
-from app.main import app as fastapi_app
+from app.main import app
 from app.models import AuthSession, Base, User
 
 # tests default to a throwaway sqlite file per xdist worker; export
@@ -136,7 +136,7 @@ async def fixture_session_with_rollback(
 @pytest_asyncio.fixture(name="client", scope="function")
 async def fixture_client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
     """setup http api client"""
-    asgit = ASGITransport(app=fastapi_app)
+    asgit = ASGITransport(app=app)
     async with AsyncClient(transport=asgit, base_url="http://test") as aclient:
         aclient.headers.update({"Host": "localhost"})
         yield aclient

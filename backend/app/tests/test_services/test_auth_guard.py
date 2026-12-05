@@ -289,10 +289,10 @@ async def test_cancel_chain_ws_closes_4401_and_cancels_when_session_died(
     chain_service = FakeChainService()
     controller = FakeChainController()
 
-    await cancel_chain_ws(
+    await cancel_chain_ws.fn(
         ws,  # type: ignore[arg-type]
         42,
-        current_user=user,  # type: ignore[arg-type]
+        user=user,  # type: ignore[arg-type]
         chain_service=chain_service,  # type: ignore[arg-type]
         chain_controller=controller,  # type: ignore[arg-type]
     )
@@ -319,10 +319,10 @@ async def test_cancel_chain_ws_cancels_verified_chain_without_closing(
     chain_service = FakeChainService(verified=True)
     controller = FakeChainController()
 
-    await cancel_chain_ws(
+    await cancel_chain_ws.fn(
         ws,  # type: ignore[arg-type]
         42,
-        current_user=user,  # type: ignore[arg-type]
+        user=user,  # type: ignore[arg-type]
         chain_service=chain_service,  # type: ignore[arg-type]
         chain_controller=controller,  # type: ignore[arg-type]
     )
@@ -347,10 +347,10 @@ async def test_cancel_chain_ws_ignores_a_wrong_chain_name(
     chain_service = FakeChainService(verified=False)
     controller = FakeChainController()
 
-    await cancel_chain_ws(
+    await cancel_chain_ws.fn(
         ws,  # type: ignore[arg-type]
         42,
-        current_user=user,  # type: ignore[arg-type]
+        user=user,  # type: ignore[arg-type]
         chain_service=chain_service,  # type: ignore[arg-type]
         chain_controller=controller,  # type: ignore[arg-type]
     )

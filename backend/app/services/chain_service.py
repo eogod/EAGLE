@@ -3,7 +3,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import HTTPException, status
+from litestar import status_codes as status
+from litestar.exceptions import HTTPException
 from sqlalchemy import desc, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from app.agent.timing import runtime_delay
 from app.core.config import phases
 from app.models import AttackChain, AttackStep, CurrentAttackPhase, User
 from app.schemas.requests import DraftStepCreate
+from app.services.step_order import sort_steps
 from app.services.ttp_info_service import UKC_PHASE_DESCRIPTIONS
 
 
@@ -202,19 +204,17 @@ class ChainService:
 
     async def steps_for_execution(self, chain_id: int) -> list[AttackStep]:
         chain_steps_list = await self.session.execute(
-            select(AttackStep)
-            .where(AttackStep.chain_id == chain_id, AttackStep.is_draft.is_(False))
-            .order_by(AttackStep.id)
+            select(AttackStep).where(
+                AttackStep.chain_id == chain_id, AttackStep.is_draft.is_(False)
+            )
         )
-        return list(chain_steps_list.scalars().all())
+        return sort_steps(list(chain_steps_list.scalars().all()))
 
     async def steps_for_editor(self, chain_id: int) -> list[AttackStep]:
         chain_steps_list = await self.session.execute(
-            select(AttackStep)
-            .where(AttackStep.chain_id == chain_id)
-            .order_by(AttackStep.id)
+            select(AttackStep).where(AttackStep.chain_id == chain_id)
         )
-        return list(chain_steps_list.scalars().all())
+        return sort_steps(list(chain_steps_list.scalars().all()))
 
     async def get_chain_with_steps(
         self, chain_id: int, current_user: User
@@ -233,10 +233,9 @@ class ChainService:
         steps = await self.session.execute(
             select(AttackStep)
             .where(AttackStep.chain_id == chain_id)
-            .order_by(AttackStep.id)
             .options(selectinload(AttackStep.agent))
         )
-        steps = list(steps.scalars().all())
+        steps = sort_steps(list(steps.scalars().all()))
         for step in steps:
             # replaying an agent step appends a new Agent row; the last one is current
             agent = step.agent[-1] if step.agent else None
@@ -305,6 +304,69 @@ class ChainService:
         await self.session.commit()
         await self.session.refresh(step)
         return step
+
+    async def move_step(
+        self,
+        chain_id: int,
+        step_id: int,
+        current_user: User,
+        target_phase: str,
+        before_step_id: int | None,
+    ) -> dict[str, Any]:
+        """move one step inside a phase or into another, then freeze positions"""
+        await self.owned_chain(chain_id, current_user)
+        step = await self.owned_step(step_id, current_user)
+        if step.chain_id != chain_id:
+            raise HTTPException(status_code=404, detail="Step not found")
+        if target_phase not in phases:
+            raise HTTPException(status_code=422, detail="Unknown phase")
+        if step.status in ("submitted", "running"):
+            raise HTTPException(status_code=409, detail="Step is running")
+
+        rows = await self.session.execute(
+            select(AttackStep).where(AttackStep.chain_id == chain_id)
+        )
+        ordered = sort_steps(list(rows.scalars().all()))
+        source_phase = step.phase
+
+        target = [
+            row for row in ordered if row.phase == target_phase and row.id != step.id
+        ]
+        if before_step_id is None:
+            index = len(target)
+        else:
+            index = next(
+                (i for i, row in enumerate(target) if row.id == before_step_id), None
+            )
+            if index is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="before_step_id is not in the target phase",
+                )
+
+        step.phase = target_phase
+        target.insert(index, step)
+        for position, row in enumerate(target):
+            row.position = position
+
+        if source_phase != target_phase:
+            # compact the old column too, otherwise a later drag starts from
+            # a half-null order and the two views disagree
+            source = [
+                row
+                for row in ordered
+                if row.phase == source_phase and row.id != step.id
+            ]
+            for position, row in enumerate(source):
+                row.position = position
+
+        await self.session.commit()
+        return {
+            "step_id": step.id,
+            "chain_id": chain_id,
+            "phase": target_phase,
+            "order": [row.id for row in target],
+        }
 
     async def create_draft_step(
         self, chain_id: int, current_user: User, data: DraftStepCreate
